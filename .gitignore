@@ -27,3 +27,5 @@ build/
 
 # secrets
 .env
+.coverage
+htmlcov/

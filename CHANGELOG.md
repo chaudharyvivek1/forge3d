@@ -4,6 +4,115 @@ All notable changes to this project. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning is
 [SemVer](https://semver.org/).
 
+## [0.7.0] — 2026-11-18
+
+The audit release. A full read of the repository produced seven reports
+(`docs/audit/`) and three changes that the reports demanded: an authorization
+model, job cancellation, and repair evidence. Nothing else in the pipeline was
+rewritten — the geometry, validation, viewer and transport layers are unchanged.
+
+### Added — authorization: principals, scopes, tenancy
+
+`FORGE3D_HTTP_TOKEN` answered "may this caller in at all" and nothing else. Every
+authenticated caller was the same person: they could read each other's meshes by
+path, list each other's jobs, and run arbitrary Python on the host. One leaked
+token was total compromise.
+
+New `auth.py`:
+
+- **API keys → principals.** `FORGE3D_API_KEYS` (inline JSON) or
+  `FORGE3D_API_KEYS_FILE`. Plaintext keys or `sha256:<hex>`; compared by digest
+  with `hmac.compare_digest` across the whole set, so there is no early exit to
+  turn into a token oracle. `describe()` returns ids and scopes, never keys.
+- **Four scopes** — `read`, `write`, `exec`, `admin` — enforced by a `ScopeGuard`
+  MCP middleware, per tool. A tool with no declared scope is treated as `write`,
+  so a tool added later is closed by default. `doctor` needs `admin` because it
+  discloses the host's inventory.
+- **`exec`** is checked at `backends.registry.run`, the single dispatch point,
+  next to the existing `FORGE3D_ALLOW_CODE_EXEC` policy: a key that may create
+  models may not necessarily run code on your host.
+- **Per-tenant work directories.** With more than one key, a principal's
+  artefacts live in `<workdir>/tenants/<id>`, and `_need()` refuses reads outside
+  it. A guessed path is no longer enough to fetch someone else's model.
+- The single token still works, as the local owner. Existing deployments are
+  unaffected; nothing needs migrating.
+
+### Added — job cancellation
+
+A generation could only be abandoned by killing the server, which also killed
+every other job and left the record `running` forever.
+
+- `Job.cancel_requested` — durable, so a cancel survives a restart and works
+  across processes sharing a work directory;
+- `JobStore.request_cancel` / `cancel_requested` / `cancelled`, and a `cancelled`
+  status distinct from `failed` (nothing went wrong);
+- three pipeline checkpoints: before generation, after generation, before
+  post-processing;
+- `recover_stale` records a cancelled-but-orphaned job as `cancelled`, not
+  `interrupted`;
+- new `cancel_job` tool (`write` scope). Cancelling a job that already finished
+  reports `finished` and does **not** rewrite its record — the file exists and
+  the caller may be using it.
+
+Cancellation is cooperative and the tool description says so: a job inside a
+Blender or hosted call is not interrupted mid-call, but nothing after it runs.
+
+### Added — `repair_report`: evidence, not verbs
+
+`repair_model` returned `["merged duplicate vertices", "filled holes"]`. It could
+not say whether the model was broken, whether it is fixed, or whether the repair
+moved the part's dimensions — which is exactly what the project's own rules
+forbid silently doing.
+
+`repair.repair_report()` validates before *and* after, measures the bounding box
+both times, and returns a verdict:
+
+| verdict | meaning |
+|---|---|
+| `repaired` | failed validation before, passes now |
+| `clean` | already passed; repairs were cosmetic or none |
+| `incomplete` | still failing — rebuild, do not patch |
+| `review` | **the bounding box moved by more than 0.5 mm**; the original is the safer artefact |
+
+`repair_model` gains `profile=` and returns the report, `verdict` and a `next`
+hint. The input file is still never overwritten.
+
+### Documentation
+
+- `docs/audit/` — architecture, feature verification, security audit, engineering
+  quality, prioritised issues, roadmap (v0.7 → v2.0) and per-dimension ratings.
+  Findings are marked verified or assumed; no provider was called live.
+- `docs/security.md` — the shared-token section now documents the key/scope model
+  and states the remaining limits (no per-object ACL, no accounts, no TLS).
+- `README.md` — keyed HTTP setup, the scope table, `cancel_job` and the repair
+  verdict in the tool table, corrected tool count.
+- `skill/SKILL.md` — how to read a `repair_report`, when to stop, and a correction:
+  3MF can be read but **not** written, so do not promise it.
+- `.env.example` — `FORGE3D_API_KEYS` / `FORGE3D_API_KEYS_FILE` with the scope
+  meanings.
+
+### Tests
+
+519 passing (was 459), 5 skipped, 82 % statement coverage.
+
+- `tests/test_auth.py` (31) — registry parsing (both shapes, hashed keys, unknown
+  scopes rejected), constant-time authentication, the scope table staying in sync
+  with the registered tools, tenant directories, `exec` gating, and two **end-to-end
+  runs over real HTTP**: a read-only key refused a write tool, and two keys that
+  cannot read each other's models.
+- `tests/test_cancel.py` (15) — durable flag, finished-job refusal, legacy records
+  without the field, heartbeat and stale-recovery interaction, pipeline
+  checkpoints.
+- `tests/test_repair_report.py` (9) — repaired/clean/incomplete verdicts,
+  dimension drift, JSON-serialisable output, and that `repair_model` never
+  overwrites its input.
+
+### Compatibility
+
+Additive. No tool was removed or renamed, no response key was removed, and a
+single-token deployment behaves exactly as before. `Job` gained a field with a
+default, so records written by 0.6.x load unchanged (tested).
+
 ## [0.6.7] — 2026-11-01
 
 Usability pass, from running the tool the way a new user would rather than reading

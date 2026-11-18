@@ -82,7 +82,22 @@ jitter (`FORGE3D_HOSTED_RETRIES`, default 3):
   "chair" cannot overwrite each other.
 - `recover_stale()` runs at the start of every generation and marks jobs orphaned
   by a restart as `interrupted` instead of leaving them `running` forever — which
-  is what a polling agent would otherwise wait on indefinitely.
+  is what a polling agent would otherwise wait on indefinitely. A job whose cancel
+  was requested before the restart is recorded as `cancelled`, not `interrupted`.
+
+## Cancellation
+
+`cancel_job(job_id)` sets a durable flag on the job record; the pipeline checks it
+at three boundaries — before generation, after generation, and before
+post-processing (validation, previews, viewer) — and stops, recording the stage
+in `meta.cancelled_at_stage`.
+
+It is **cooperative, and the tool says so**. A job already inside a Blender or
+hosted-provider call is not interrupted mid-call: that call returns, and nothing
+after it runs. Promising more would be a "cancelled" that still bills you.
+
+Cancelling a job that already finished is refused rather than recorded: the file
+exists, the caller may be using it, and history is not rewritten.
 
 ## Logs
 
@@ -122,8 +137,13 @@ marketing:
 - **No distributed state.** Jobs, rate limits and semaphores are per-process.
   Two server instances do not coordinate; give each its own `FORGE3D_WORKDIR` or
   put a real queue in front.
-- **No request cancellation from the client.** If a client disconnects mid-build,
-  the build finishes. The result is on disk and the job record is accurate.
+- **No cancellation on client disconnect.** A client that disconnects mid-build
+  does not cancel it; the build finishes, the result is on disk, and the job
+  record is accurate. Call `cancel_job` explicitly (or cancel from your proxy).
+- **A job cannot outlive its request.** `create_model` blocks until the model is
+  done, so a long hosted generation can outlive the client's timeout even though
+  it completes server-side. An async submit/poll variant is the next release
+  (see `docs/audit/roadmap.md`, ISS-04).
 - **No backpressure on disk.** A runaway stream of generations can fill the
   workdir. `FORGE3D_MAX_FILE_MB` bounds a single child's writes, not the total.
 - **No automatic cleanup.** Generated models accumulate. Prune `models/` on a

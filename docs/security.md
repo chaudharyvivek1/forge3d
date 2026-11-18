@@ -110,9 +110,10 @@ asserts secrets do not survive while the interpreter still works.
 ### 3. The recommendation
 
 - Local stdio server for your own agent → defaults are fine.
-- Shared or remote → **run it in a container, set a token, keep
-  `FORGE3D_ALLOW_CODE_EXEC=false` unless the caller is trusted**, and put it
-  behind a reverse proxy that terminates TLS.
+- Shared or remote → **run it in a container, issue one API key per caller with
+  the narrowest scopes that work, keep `FORGE3D_ALLOW_CODE_EXEC=false` unless the
+  caller is trusted** (and withhold the `exec` scope even then, unless it is
+  needed), and put it behind a reverse proxy that terminates TLS.
 - Never expose the procedural backend to anonymous internet users. No setting in
   this repository makes that safe.
 
@@ -122,8 +123,9 @@ asserts secrets do not survive while the interpreter still works.
 
 1. **binds `127.0.0.1` by default** — unreachable from the network unless you ask;
 2. **refuses a public bind without a token**, exiting with a clear message;
-3. **requires `Authorization: Bearer <token>`** on every request when a token is
-   set, compared with `hmac.compare_digest` so the check is constant-time;
+3. **requires `Authorization: Bearer <key>`** on every request when a token or a
+   key registry is configured, compared with `hmac.compare_digest` so the check is
+   constant-time, and resolves the key to a principal with scopes;
 4. **leaves `/health` unauthenticated** so a load balancer can probe it;
 5. **forces `subprocess` exec mode**, because an HTTP caller is not assumed
    trustworthy.
@@ -139,18 +141,72 @@ FORGE3D_HTTP_TOKEN=$(openssl rand -hex 32) forge3d-mcp --http 8000 --host 0.0.0.
 forge3d-mcp --http 8000 --host 0.0.0.0 --allow-unauthenticated
 ```
 
-The token is a shared secret, not a user system. There are no per-user
-identities, no scopes, no audit log of who called what. If you need those, put an
-OAuth proxy in front and keep this server on loopback behind it.
+### The shared token, and what replaced it
 
-**Implemented in-process:** a token-bucket rate limiter
-(`FORGE3D_RATE_LIMIT`, requests per minute per token/IP, `429` + `Retry-After`),
-bearer authentication, and a bounded concurrency queue.
+`FORGE3D_HTTP_TOKEN` is one shared secret. It answers *"may this caller in at
+all"* and nothing else: every caller is the same person, with the same rights,
+sharing one work directory. That is fine for one operator on one box, and it was
+the whole story up to v0.6.7.
 
-**Still not implemented:** TLS termination, per-user identity, CORS policy beyond
-fastmcp's defaults, and request-size limits. The rate limiter is per-process and
-in-memory, so it does not coordinate across instances — use a reverse proxy
-(nginx, Caddy, Traefik) for all four.
+v0.7.0 adds **identities**, and keeps the token working as the owner:
+
+```bash
+# one operator, one box — unchanged
+FORGE3D_HTTP_TOKEN=$(openssl rand -hex 32) forge3d-mcp --http 8000 --host 0.0.0.0
+
+# several callers, each with their own scope and their own models
+export FORGE3D_API_KEYS='{
+  "sk-ci-readonly":  {"id": "ci",     "scopes": ["read"]},
+  "sk-design-write": {"id": "design", "scopes": ["read", "write"]},
+  "sk-pipeline-full":{"id": "pipeline","scopes": ["read", "write", "exec"]}
+}'
+forge3d-mcp --http 8000 --host 0.0.0.0
+```
+
+A key file is often better than an env var, and a pre-hashed key is better still,
+because the plaintext then never sits in a long-lived process:
+
+```json
+{ "keys": [
+  { "key": "sha256:<64 hex chars>", "id": "design", "scopes": ["read", "write"] }
+] }
+```
+
+`FORGE3D_API_KEYS_FILE=/etc/forge3d/keys.json` points at it. Keys are compared by
+SHA-256 digest with `hmac.compare_digest`, over the whole set — no early exit that
+could become a token oracle. `doctor` and `list_providers` report key *ids*, never
+keys.
+
+**The four scopes**
+
+| Scope | Grants | Enforced at |
+|---|---|---|
+| `read` | `inspect_model`, `validate_model`, `model_card`, `get_job`, `list_jobs`, `list_backends`, `list_shapes`, `plan_model`, `list_providers`, `checklist` | MCP middleware, per tool |
+| `write` | everything that creates or changes an artefact: `create_*`, `repair_model`, `convert_model`, `render_model`, `make_*_viewer`, `review_model`, `create_handoff`, `cancel_job` | MCP middleware, per tool |
+| `exec` | additionally required when the chosen backend runs caller-supplied code: `procedural`, `blender`, `cadquery` (OpenSCAD source is data, not code, and needs only `write`) | `backends.registry.run`, the single dispatch point |
+| `admin` | `doctor` (host inventory and configuration) — and implies all of the above | MCP middleware |
+
+A tool with no entry in `auth.TOOL_SCOPES` is treated as `write`, so a tool added
+later is closed by default rather than silently open. A test asserts the table and
+the registered tool list stay in sync.
+
+**Tenancy.** When the server holds **more than one key**, each principal's work
+directory is `<workdir>/tenants/<id>`, and `_need()` refuses to read outside it —
+so a guessed filename is not enough to fetch someone else's mesh. With one key
+there is one party, so the directory stays flat and nothing changes.
+
+**What is still not implemented, and will not be pretended otherwise:**
+
+- no per-object ACL — two keys cannot be given shared access to one project;
+- no user accounts, passwords, sessions or OAuth — mint one key per upstream
+  identity from your proxy if you need that;
+- no audit log beyond the structured access/tool lines on stderr (who = key id);
+- TLS termination, CORS policy, request-size limits and multi-instance rate
+  limiting still belong to a reverse proxy (nginx, Caddy, Traefik).
+
+**Implemented in-process:** the token-bucket rate limiter
+(`FORGE3D_RATE_LIMIT`, per token/IP, `429` + `Retry-After`), bearer authentication,
+keyed principals with scopes, tenant directories, and a bounded concurrency queue.
 
 ## One policy for every code-running backend
 

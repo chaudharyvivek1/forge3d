@@ -75,15 +75,29 @@ Profiles and what they enforce:
 Every failure carries a `hint` naming the fix. Use it.
 
 ### 5. Fix — `repair_model`
-`fill_holes`, `fix_normals`, `decimate_to`. It never overwrites the input unless
-you pass the same path. Report the `actions` it took — a user deserves to know
-their mesh was decimated from 400k to 60k triangles.
+`fill_holes`, `fix_normals`, `decimate_to`, `profile`. It never overwrites the
+input unless you pass the same path, and it returns a **`repair_report`**:
 
-Then re-run `validate_model` or `review_model`. **Fix and re-check; never
-re-check and hope.**
+- `verdict` — `repaired` (failed before, passes now), `clean` (was already fine),
+  `incomplete` (still failing; rebuild rather than patch) or **`review`**;
+- `before` / `after` — validation summary plus each error's id, detail and hint;
+- `dimensions` — bounding box before, after, and the drift;
+- `fixed` / `remaining` — which checks the repair actually cleared.
+
+**A `review` verdict means the repair changed the model's size** (drift over
+0.5 mm). Say so, keep the original, and ask before shipping the repaired file:
+a mesh that is watertight but 3 mm short is a failed part, not a fixed one.
+
+Report the `actions` too — a user deserves to know their mesh was decimated from
+400k to 60k triangles. Then re-run `validate_model` or `review_model`. **Fix and
+re-check; never re-check and hope.**
+
+If the generation is taking too long, or the user changed their mind, call
+`cancel_job(job_id)` — it is cooperative (the job stops at the next stage
+boundary) and it never rewrites a job that has already finished.
 
 ### 6. Ship — `make_viewer` + `convert_model`
-- print → `.stl` (or `.3mf`), 1:1 scale, mm
+- print → `.stl`, 1:1 scale, mm (3MF can be *read*, not written — do not promise it)
 - web / game → `.glb`, textures embedded
 - manufacturing → `.step` (only from the `cadquery` backend)
 - `make_viewer` gives a single HTML file with the mesh embedded — no server, no
@@ -114,6 +128,7 @@ When another agent, or a human, picks this up next, write the packet. Include
 | `create_model` straight from a one-line prompt | `plan_model`, fill gaps, then build |
 | claim success on `ok: true` while `validation.ok` is false | report the failures and their hints |
 | regenerate the whole model to fix one hole | `repair_model` |
+| ship a repair without reading `verdict` | check for `review` — it may have changed the size |
 | paste a GLB or vertex array into context | `model_card`, then pass the path |
 | guess the backend | `list_backends` — availability is ground truth |
 | eyeball millimetres | put dimensions in the spec, use `scale_to_spec` |

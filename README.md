@@ -50,9 +50,11 @@ brief ──► plan_model ──► create_model ──► validate_model ─�
 | Inspect | `inspect_model` / `model_card` | pasting geometry into a context window |
 | Check | `validate_model` | shipping a non-manifold mesh to a printer |
 | Fix | `repair_model` | silent holes, flipped normals, absurd poly counts |
+| Verify the fix | `repair_report` (inside `repair_model`) | a repair that "worked" but changed the part's dimensions |
 | Look | `render_model` | the agent guessing instead of iterating |
 | Ship | `make_viewer` | needing a host to show someone the result |
 | Hand off | `create_handoff` / `checklist` | two agents diverging on the same model |
+| Stop | `cancel_job` | a generation you no longer want, running until the process is killed |
 
 ## Install
 
@@ -135,14 +137,28 @@ pip install "forge3d[http]"
 
 forge3d-mcp --http 8000                                    # loopback only, no auth
 FORGE3D_HTTP_TOKEN=$(openssl rand -hex 32) \
-  forge3d-mcp --http 8000 --host 0.0.0.0                    # network, authenticated
+  forge3d-mcp --http 8000 --host 0.0.0.0                    # network, one owner
+
+# several callers: one key each, narrowest scope that works
+FORGE3D_API_KEYS='{
+  "sk-readonly": {"id": "ci",     "scopes": ["read"]},
+  "sk-design":   {"id": "design", "scopes": ["read", "write"]},
+  "sk-builder":  {"id": "build",  "scopes": ["read", "write", "exec"]}
+}' forge3d-mcp --http 8000 --host 0.0.0.0
 ```
 
 The HTTP transport binds `127.0.0.1` by default and **refuses a public bind
-without a token** — v0.2.0 bound `0.0.0.0` with no authentication, which meant
-anyone who could reach the port could run arbitrary model code. HTTP mode also
-forces subprocess isolation for that code. Read [docs/security.md](docs/security.md)
-before exposing it anywhere; it states plainly what is still *not* protected.
+without a credential** — v0.2.0 bound `0.0.0.0` with no authentication, which
+meant anyone who could reach the port could run arbitrary model code. HTTP mode
+also forces subprocess isolation for that code.
+
+Since 0.7.0 a request resolves to a **principal**: a key's `id`, its scopes
+(`read`, `write`, `exec`, `admin`), and — when the server holds more than one key —
+its own work directory, so one caller cannot read another's models. `exec` is
+required before any backend runs caller-supplied code. The single
+`FORGE3D_HTTP_TOKEN` still works and is treated as the owner, so nothing about an
+existing deployment changes. Read [docs/security.md](docs/security.md) before
+exposing it anywhere; it states plainly what is still *not* protected.
 
 Then a single call gets you from brief to shareable page:
 
@@ -384,21 +400,24 @@ src/forge3d/
   providers/       meshy · tripo · rodin · generic worker (one job-shaped contract)
   geometry/        generators: planets (terrain, craters, PBR bake), surfaces (15 equation families)
   validate.py      profile-based checks, every failure carries a fix hint
-  repair.py        merge, drop, fill, re-orient, decimate
+  repair.py        merge, drop, fill, re-orient, decimate — plus a before/after report
   render.py        CPU previews (matplotlib) — works headless, no GPU
   viewer.py        single-file Three.js page
   viewer_assets/   template.html + forge3d-viewer.js custom element
   platform_support.py  binary discovery, UTF-8 subprocess, thread-safe timeouts, doctor
-  http_server.py   HTTP transport: loopback default, bearer auth, health, rate limit
+  auth.py          principals, API keys, scopes, per-tenant work directories
+  http_server.py   HTTP transport: loopback default, key auth, health, rate limit
   sandbox_runner.py  the child process for FORGE3D_EXEC_MODE=subprocess
   context.py       model cards — the only sanctioned way to describe a mesh
   handoff.py       checklists + multi-agent handoff packets
-  jobs.py          durable job records for slow generations
-  server.py        the MCP surface (21 tools)
+  jobs.py          durable job records: heartbeat, crash recovery, cancellation
+  server.py        the MCP surface (22 tools)
   cli.py           same capabilities without an agent
 skill/             agent skill: SKILL.md + references
-docs/              architecture, security, reliability, providers, image-to-3d, geometry, surfaces, platforms,
-                   backends, threejs, multi-agent, licensing
+docs/              architecture, security, reliability, providers, image-to-3d, geometry, surfaces,
+                   platforms, backends, threejs, multi-agent, licensing
+docs/audit/        the 0.7.0 audit: architecture, feature verification, security, quality,
+                   issues, roadmap, ratings
 examples/          chair (trimesh), bracket (OpenSCAD), gear (bpy), plate (CadQuery)
 tests/             pytest — unit, platform and regression suites
 Dockerfile         CPU-only image, non-root, /work volume
@@ -421,14 +440,23 @@ trusted.
 link-local addresses (revalidated after every redirect), caps the body size, and
 requires the bytes to decode as an image inside a pixel budget.
 
-**The HTTP transport** requires a bearer token for any non-loopback bind, compares
+**The HTTP transport** requires a credential for any non-loopback bind, compares
 it in constant time, forces subprocess isolation, and has an in-process token
 bucket (`FORGE3D_RATE_LIMIT`). That limiter is per-process and in-memory — it is
-not a distributed or billing-grade quota. It does not do TLS or per-user identity;
-put a reverse proxy in front for those.
+not a distributed or billing-grade quota. It does not do TLS; put a reverse proxy
+in front for that.
 
-**A bearer token is not a permission system.** Every authenticated caller shares
-the service identity and can reach every tool. There are no per-user scopes.
+**Authentication is not authorization, so 0.7.0 added the second half.** A key
+maps to a principal with scopes: `read` (inspect, validate, list), `write`
+(create, repair, convert, render, cancel), `exec` (additionally required before a
+backend runs code you supplied) and `admin` (`doctor`, which discloses the host's
+inventory). A tool with no declared scope is closed by default. With more than one
+key, each principal gets `<workdir>/tenants/<id>` and reads outside it are
+refused — a guessed path is not enough to fetch someone else's mesh.
+
+**Still not implemented, and not pretended otherwise:** per-object ACLs (two keys
+cannot share one project), user accounts or OAuth, an audit log beyond the
+structured stderr lines, and multi-instance rate limiting.
 
 Full detail, including the threat model and what is deliberately *not* covered:
 [docs/security.md](docs/security.md).

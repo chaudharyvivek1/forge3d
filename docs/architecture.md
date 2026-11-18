@@ -1,5 +1,10 @@
 # Architecture
 
+> This page describes the design. For the 0.7.0 audit — measured line counts,
+> dependency map, feature verification, and the issues found — see
+> [audit/architecture.md](audit/architecture.md) and the rest of
+> [docs/audit/](audit/README.md).
+
 ## Why it is layered like this
 
 An AI agent doing 3D work fails in four predictable places, and each layer exists
@@ -18,7 +23,7 @@ Everything else is plumbing around those four.
 
 ```
                     ┌──────────────┐
-   agent / user ───►│  server.py   │  MCP: 21 tools, JSON in, JSON out
+   agent / user ───►│  server.py   │  MCP: 22 tools, JSON in, JSON out
                     │  cli.py      │  same capabilities, no agent
                     └──────┬───────┘
                            │
