@@ -160,4 +160,21 @@ def run(
                  "execution if the caller is trusted."),
         )
 
+    # Authorization, at the same choke point as the execution policy above. A
+    # key with `read` + `write` may create models with the procedural shape
+    # library or a hosted provider, but not by running code of its own: that is
+    # the difference between "write me a bracket" and "run this on my host".
+    if backend.executes_user_code:
+        from ..auth import current
+
+        principal = current()
+        if not principal.can("exec"):
+            return name, BackendResult(
+                ok=False,
+                error=(f"this API key lacks the 'exec' scope; the {name!r} backend runs "
+                       f"caller-supplied code"),
+                log=("Use a backend that does not execute code (image, openscad, hosted), "
+                     "or issue a key with the 'exec' scope."),
+            )
+
     return name, backend.generate(spec, out_dir, source=source, **kwargs)

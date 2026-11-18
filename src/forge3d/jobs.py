@@ -19,6 +19,9 @@ from pathlib import Path
 from .platform_support import atomic_write
 
 QUEUED, RUNNING, SUCCEEDED, FAILED = "queued", "running", "succeeded", "failed"
+#: The caller asked for this job to stop and it stopped. Distinct from `failed`:
+#: nothing went wrong, and retrying is a decision, not a repair.
+CANCELLED = "cancelled"
 #: The work may or may not exist remotely. Distinct from `failed` on purpose:
 #: retrying a `failed` job is normal, retrying an `uncertain` one costs money.
 UNCERTAIN = "uncertain"
@@ -69,7 +72,7 @@ def _ticker_loop() -> None:
             try:
                 store = JobStore(root)
                 job = store.get(job_id)
-                if job is None or job.status in (SUCCEEDED, FAILED, UNCERTAIN):
+                if job is None or job.terminal:
                     with _ACTIVE_LOCK:
                         _ACTIVE.pop(job_id, None)
                     continue
@@ -93,6 +96,14 @@ class Job:
     error: str | None = None
     log: str = ""
     meta: dict = field(default_factory=dict)
+    #: Set by `cancel_job`. A flag on the record rather than an in-process
+    #: object, so a cancel survives a restart and works across processes that
+    #: share the work directory. The pipeline polls it between stages.
+    cancel_requested: bool = False
+
+    @property
+    def terminal(self) -> bool:
+        return self.status in (SUCCEEDED, FAILED, CANCELLED, UNCERTAIN)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -152,6 +163,41 @@ class JobStore:
                 continue
         return out
 
+    def request_cancel(self, job_id: str) -> tuple[Job | None, bool]:
+        """Ask a job to stop. Returns (job, accepted).
+
+        `accepted` is False when the job already reached a terminal state — a
+        cancel that arrives after the model was written must not rewrite history
+        into "cancelled", because the file exists and the caller may already be
+        using it.
+        """
+        with self._lock:
+            job = self.get(job_id)
+            if job is None:
+                return None, False
+            if job.terminal:
+                return job, False
+            job.cancel_requested = True
+            job.status = CANCELLED if job.status == QUEUED else job.status
+            atomic_write(self._path(job.id), json.dumps(job.to_dict(), indent=2))
+            return job, True
+
+    def cancel_requested(self, job_id: str) -> bool:
+        """Has a cancel been asked for? Cheap, and safe to call between stages."""
+        try:
+            job = self.get(job_id)
+        except (OSError, json.JSONDecodeError, TypeError):
+            return False
+        return bool(job and job.cancel_requested)
+
+    def cancelled(self, job: Job, stage: str = "") -> Job:
+        """Record a job as cancelled at `stage` and persist it."""
+        job.cancel_requested = True
+        job.status = CANCELLED
+        job.error = f"cancelled by the caller{f' during {stage}' if stage else ''}"
+        job.meta = {**(job.meta or {}), "cancelled_at_stage": stage or "unknown"}
+        return self.save(job)
+
     def finish(self, job: Job, output: str | None, log: str = "", meta: dict | None = None) -> Job:
         job.status = SUCCEEDED if output else FAILED
         job.output = output
@@ -175,7 +221,7 @@ class JobStore:
             job = self.get(job_id)
             # A finished job must not be refreshed: touching it after completion
             # kept `updated_at` moving and made "has this job stopped?" untestable.
-            if job is None or job.status in (SUCCEEDED, FAILED, UNCERTAIN):
+            if job is None or job.terminal:
                 return
             job.updated_at = time.time()
             atomic_write(self._path(job.id), json.dumps(job.to_dict(), indent=2))
@@ -222,6 +268,14 @@ class JobStore:
         recovered = []
         now = time.time()
         for job in self.list(limit=200):
+            if job.status == RUNNING and job.cancel_requested:
+                # A cancel that landed on a job whose process then died: record
+                # it as cancelled, not as interrupted.
+                job.status = CANCELLED
+                job.error = "cancelled by the caller (server restarted before it stopped)"
+                self.save(job)
+                recovered.append(job.id)
+                continue
             if job.status in (QUEUED, RUNNING) and (now - job.updated_at) > max_age_seconds:
                 job.status = FAILED
                 job.error = (f"interrupted: no progress for {int(now - job.updated_at)}s "

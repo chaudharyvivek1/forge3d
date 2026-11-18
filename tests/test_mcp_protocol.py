@@ -19,6 +19,7 @@ EXPECTED_TOOLS = {
     "create_planet", "create_shape", "list_providers", "list_shapes",
     "make_scene_viewer",
     "model_card", "plan_model", "render_model", "repair_model", "review_model",
+    "cancel_job",
     "validate_model",
 }
 

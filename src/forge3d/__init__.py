@@ -2,6 +2,7 @@
 
 The package is deliberately split so that each layer is usable on its own:
 
+    auth.py       who is calling and what they may touch (principals, scopes)
     spec.py       what the model is supposed to be (the brief, as data)
     backends/     how geometry actually gets made (5 interchangeable engines)
     validate.py   is the result fit for its purpose (print / web / game / cad)
@@ -15,5 +16,5 @@ The package is deliberately split so that each layer is usable on its own:
 
 from .spec import ModelSpec
 
-__version__ = "0.6.7"
+__version__ = "0.7.0"
 __all__ = ["ModelSpec", "__version__"]

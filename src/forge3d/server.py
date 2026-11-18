@@ -1,4 +1,4 @@
-"""The MCP surface — one server, twenty-one tools, any agent.
+"""The MCP surface — one server, twenty-two tools, any agent.
 
 Design rules this file follows, because they are what make an MCP server usable
 by a *generic* agent rather than only by its author:
@@ -27,9 +27,10 @@ import uuid
 from pathlib import Path
 
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import Middleware
 
-from . import backends, context, meshio, platform_support, render, repair, validate, viewer
+from . import auth, backends, context, meshio, platform_support, render, repair, validate, viewer
 from . import handoff as handoff_mod
 from . import jobs as jobs_mod
 from .config import get_settings
@@ -96,15 +97,52 @@ class ToolLogger(Middleware):
             })
 
 
+class ScopeGuard(Middleware):
+    """Refuse a tool call the caller's key is not scoped for.
+
+    Enforced as middleware rather than at the top of 21 functions so a tool
+    added later is covered by `auth.TOOL_SCOPES` (default `write`) without
+    anyone remembering to add a line. The local owner holds every scope, so
+    stdio servers and the CLI are unaffected.
+    """
+
+    async def on_call_tool(self, context, call_next):
+        name = getattr(getattr(context, "message", None), "name", "")
+        needed = auth.TOOL_SCOPES.get(name, "write")
+        principal = auth.current()
+        if not principal.can(needed):
+            _log_event({"event": "denied", "tool": name, "principal": principal.id,
+                        "needed": needed, "scopes": sorted(principal.scopes)})
+            raise ToolError(
+                f"forbidden: {name} needs the {needed!r} scope; this key "
+                f"({principal.id}) has {', '.join(sorted(principal.scopes)) or 'none'}"
+            )
+        return await call_next(context)
+
+
 mcp.add_middleware(ToolLogger())
+mcp.add_middleware(ScopeGuard())
+
+
+def _root() -> Path:
+    """The caller's work directory.
+
+    Local owner (stdio, CLI, legacy token): `FORGE3D_WORKDIR`, unchanged. A key
+    on a multi-key server gets `<workdir>/tenants/<id>`, so two callers cannot
+    see, overwrite or delete each other's models by guessing a name.
+    """
+    base = get_settings().ensure_workdir()
+    root = auth.tenant_root(base)
+    root.mkdir(parents=True, exist_ok=True)
+    return root
 
 
 def _store() -> JobStore:
-    return JobStore(get_settings().ensure_workdir() / "jobs")
+    return JobStore(_root() / "jobs")
 
 
 def _models_dir() -> Path:
-    d = get_settings().ensure_workdir() / "models"
+    d = _root() / "models"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -152,11 +190,27 @@ def _need(path: str) -> tuple[Path, dict | None]:
             "error": f"no such file: {path}",
             "hint": "use an absolute path from create_model's `path`, or list the workdir first.",
         }
+    # Reading is open on a single-tenant server (the local owner owns the box).
+    # On a multi-key server it is not: another caller's mesh is another caller's
+    # data, and a guessed filename must not be enough to fetch it.
+    principal = auth.current()
+    if not principal.local:
+        try:
+            inside = p.resolve().is_relative_to(_workdir_root())
+        except (OSError, RuntimeError):
+            inside = False
+        if not inside:
+            return p, {
+                "ok": False,
+                "error": "forbidden: that path is outside your work directory",
+                "hint": (f"your artefacts live under {_workdir_root()}; pass a `path` "
+                         f"returned to you by create_model."),
+            }
     return p, None
 
 
 def _workdir_root() -> Path:
-    return get_settings().ensure_workdir().resolve()
+    return _root().resolve()
 
 
 def _safe_out(candidate: str | os.PathLike | None,
@@ -366,6 +420,31 @@ def create_model(
         slots.release()
 
 
+def _cancel_point(job, store: JobStore, stage: str) -> dict | None:
+    """Stop here if the caller asked to cancel.
+
+    Cancellation is cooperative and checked between stages rather than at every
+    instruction: the process that is already inside a Blender render cannot be
+    interrupted from here, and pretending otherwise would be the sort of
+    "cancelled" that still bills you. The check makes the *rest* of the pipeline
+    — mesh re-open, validation, previews, viewer — not run, and records why.
+    """
+    if not store.cancel_requested(job.id):
+        return None
+    store.cancelled(job, stage)
+    return {
+        "ok": False,
+        "cancelled": True,
+        "job_id": job.id,
+        "status": jobs_mod.CANCELLED,
+        "stage": stage,
+        "output": job.output,
+        "error": f"cancelled by the caller during {stage}",
+        "hint": ("Nothing further was done. Anything already written is left on disk and "
+                 "is still listed on the job record; call create_model again to retry."),
+    }
+
+
 def _run_generation_pipeline(
     *,
     job,
@@ -383,6 +462,10 @@ def _run_generation_pipeline(
     Extracted so the concurrency slot can wrap it as a single unit. Every early
     return below is a normal outcome; the caller's `finally` releases the slot.
     """
+    stopped = _cancel_point(job, store, "before generation")
+    if stopped:
+        return stopped
+
     try:
         used, result = backends.run(backend, spec, out_dir, source=source)
     except Exception as exc:  # never leak a stack trace to the agent
@@ -423,6 +506,10 @@ def _run_generation_pipeline(
                 "Fix the source and call create_model again with the same spec."
             ),
         }
+
+    stopped = _cancel_point(job, store, "after generation")
+    if stopped:
+        return stopped
 
     path = Path(result.path)
     try:
@@ -509,6 +596,40 @@ def list_jobs(limit: int = 20) -> dict:
     }
 
 
+@mcp.tool
+def cancel_job(job_id: str) -> dict:
+    """Ask a running job to stop. Returns immediately; the job stops at the next stage.
+
+    Cancellation is cooperative: a job already inside a Blender or hosted
+    render cannot be interrupted mid-call, but nothing after that call runs —
+    no validation, no previews, no viewer. A job that has already finished is
+    reported as `finished` rather than rewritten, because its file exists and
+    the caller may already be using it.
+    """
+    store = _store()
+    job, accepted = store.request_cancel(job_id)
+    if job is None:
+        return {"ok": False, "error": f"no job {job_id}",
+                "hint": "call list_jobs to see recent ids"}
+    if not accepted:
+        return {
+            "ok": False,
+            "job_id": job.id,
+            "status": job.status,
+            "finished": True,
+            "error": f"job already {job.status}; nothing to cancel",
+            "hint": ("A finished job keeps its output. Call create_model again if you "
+                     "want a different result."),
+        }
+    return {
+        "ok": True,
+        "job_id": job.id,
+        "status": "cancelling",
+        "detail": ("the job stops at the next stage boundary; poll get_job for "
+                   f"status '{jobs_mod.CANCELLED}'"),
+    }
+
+
 # ---------------------------------------------------------------------------
 # inspection and quality
 # ---------------------------------------------------------------------------
@@ -553,11 +674,15 @@ def repair_model(
     fill_holes: bool = True,
     fix_normals: bool = True,
     decimate_to: int | None = None,
+    profile: str = "any",
 ) -> dict:
     """Merge, drop, fill, re-orient — and optionally decimate — a broken mesh.
 
     Writes a new file (never overwrites the input unless you pass the same
-    path). Returns the actions taken so you can tell a human what changed.
+    path), and returns a `repair_report`: validation before and after, the
+    actions taken, and whether the bounding box moved. `verdict` is one of
+    `repaired`, `clean`, `incomplete` or `review` — `review` means the repair
+    changed the model's dimensions, so the original is the safer artefact.
     """
     p, err = _need(path)
     if err:
@@ -567,9 +692,11 @@ def repair_model(
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
     try:
-        mesh, actions = repair.repair(
-            obj, fill_holes=fill_holes, fix_normals=fix_normals, decimate_to=decimate_to
+        mesh, report = repair.repair_report(
+            obj, profile=profile, fill_holes=fill_holes, fix_normals=fix_normals,
+            decimate_to=decimate_to,
         )
+        actions = report["actions"]
     except Exception as exc:
         return {"ok": False, "error": f"repair failed: {exc}", "hint": "try fill_holes=false first"}
     dst, err = _safe_out(out_path,
@@ -582,7 +709,14 @@ def repair_model(
         "ok": True,
         "path": str(out),
         "actions": actions,
+        "repair_report": report,
+        "verdict": report["verdict"],
         "card": context.model_card(out),
+        "next": (
+            "validation passes now — ship it"
+            if report["after"]["ok"]
+            else "still failing: read repair_report.after.errors and rebuild rather than patch"
+        ),
     }
 
 

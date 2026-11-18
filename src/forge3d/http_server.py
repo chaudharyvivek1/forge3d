@@ -32,6 +32,11 @@ from dataclasses import dataclass
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 
 
+def _registry_present() -> bool:
+    """Cheap presence check — does not parse or validate the key material."""
+    return bool(os.environ.get("FORGE3D_API_KEYS") or os.environ.get("FORGE3D_API_KEYS_FILE"))
+
+
 @dataclass
 class HttpConfig:
     host: str = "127.0.0.1"
@@ -46,7 +51,9 @@ class HttpConfig:
 
     @property
     def authenticated(self) -> bool:
-        return bool(self.token)
+        # A key registry is authentication too: a public bind with keys and no
+        # legacy token is a supported, sane configuration.
+        return bool(self.token) or _registry_present()
 
     def problems(self) -> list[str]:
         """Reasons this configuration must not be served as-is."""
@@ -63,6 +70,22 @@ class HttpConfig:
                 "anyone who can reach this port can run arbitrary model code"
             )
         return issues
+
+
+def _load_keys():
+    """Load the API-key registry, or None when none is configured.
+
+    A malformed registry is fatal at startup, not a silent fallback to the
+    single token: an operator who wrote a keys file expects it to be used, and
+    quietly authenticating everyone as the owner instead would be the worst
+    possible failure mode.
+    """
+    from . import auth
+
+    try:
+        return auth.registry()
+    except ValueError as exc:
+        raise SystemExit(f"forge3d: {exc}") from None
 
 
 def parse_http_args(argv: list[str]) -> HttpConfig:
@@ -154,6 +177,79 @@ class BearerAuthMiddleware:
             return
 
         return await self.app(scope, receive, send)
+
+
+class PrincipalAuthMiddleware:
+    """Resolve the caller to a Principal, then let the tool layer scope-check it.
+
+    Two credentials are accepted, and the difference between them is the whole
+    point:
+
+    * a key from `FORGE3D_API_KEYS` / `FORGE3D_API_KEYS_FILE` — a real identity,
+      with only the scopes its entry lists, confined to its own tenant subtree
+      when the server holds more than one key;
+    * the legacy single `FORGE3D_HTTP_TOKEN` — the local owner, every scope,
+      one work directory. Kept because every existing deployment uses it, and
+      because "one operator, one box" is a legitimate shape.
+
+    The principal is published in a contextvar for the duration of the request,
+    so a tool called by this request — and only by this request — sees it.
+    """
+
+    def __init__(self, app, keys, legacy_token: str | None = None,
+                 public_paths: tuple[str, ...] = ("/health", "/healthz")) -> None:
+        self.app = app
+        self.keys = keys
+        self.legacy_token = legacy_token
+        self.public_paths = public_paths
+
+    def _identify(self, presented: str):
+        from . import auth
+
+        principal = self.keys.authenticate(presented) if self.keys else None
+        if principal is not None:
+            return principal
+        if self.legacy_token and hmac.compare_digest(presented, self.legacy_token):
+            return auth.LOCAL_OWNER
+        return None
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] not in ("http", "websocket"):
+            return await self.app(scope, receive, send)
+
+        if scope.get("path", "") in self.public_paths:
+            return await self.app(scope, receive, send)
+
+        from . import auth
+
+        headers = {k.decode("latin-1").lower(): v.decode("latin-1")
+                   for k, v in scope.get("headers", [])}
+        presented = headers.get("authorization", "")
+        key = presented[7:] if presented.startswith("Bearer ") else ""
+        principal = self._identify(key)
+
+        if principal is None:
+            body = json.dumps({
+                "error": "unauthorized",
+                "hint": ("send 'Authorization: Bearer <api-key>'. Keys are issued in "
+                         "FORGE3D_API_KEYS (or FORGE3D_API_KEYS_FILE) on the server; the "
+                         "single FORGE3D_HTTP_TOKEN still works and acts as the owner."),
+            }).encode()
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
+                return
+            await send({
+                "type": "http.response.start",
+                "status": 401,
+                "headers": [(b"content-type", b"application/json"),
+                            (b"www-authenticate", b'Bearer realm="forge3d"'),
+                            (b"content-length", str(len(body)).encode())],
+            })
+            await send({"type": "http.response.body", "body": body})
+            return
+
+        with auth.use(principal):
+            return await self.app(scope, receive, send)
 
 
 # ---------------------------------------------------------------------------
@@ -323,7 +419,11 @@ def build_app(mcp, cfg: HttpConfig):
     middleware: list = [(AccessLog, (), {})]
     if settings.rate_limit > 0:
         middleware.append((RateLimitMiddleware, (settings.rate_limit,), {}))
-    if cfg.authenticated:
+    keys = _load_keys()
+    if keys is not None:
+        middleware.append((PrincipalAuthMiddleware, (keys, cfg.token), {}))
+    elif cfg.authenticated:
+        # No key registry: keep the single-token behaviour, unchanged.
         middleware.append((BearerAuthMiddleware, (cfg.token,), {}))
 
     kwargs = {"middleware": middleware or None}
@@ -352,7 +452,15 @@ def serve(mcp, cfg: HttpConfig) -> None:
     # Say "http" even when authenticated: this process does not terminate TLS.
     # Implying otherwise would be the kind of comfortable lie that gets someone
     # to expose a plaintext port and call it secure.
-    auth_note = "bearer token required" if cfg.authenticated else "NO AUTH — loopback only"
+    keys = _load_keys()
+    if keys:
+        auth_note = (f"{len(keys)} api key(s), "
+                     f"{'per-tenant workdirs' if keys.multi_tenant else 'one tenant'}"
+                     + (" + owner token" if cfg.token else ""))
+    elif cfg.authenticated:
+        auth_note = "single bearer token (owner)"
+    else:
+        auth_note = "NO AUTH — loopback only"
     print(
         f"forge3d: serving MCP over http://{cfg.host}:{cfg.port} ({auth_note}); "
         f"TLS, rate limiting and per-user auth belong in a reverse proxy",
