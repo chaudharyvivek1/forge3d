@@ -1,5 +1,10 @@
 # forge3d
 
+[![CI](https://github.com/chaudharyvivek1/forge3d/actions/workflows/ci.yml/badge.svg)](https://github.com/chaudharyvivek1/forge3d/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
+[![MCP](https://img.shields.io/badge/protocol-MCP-6f42c1.svg)](https://modelcontextprotocol.io)
+
 **A 3D-model toolchain any AI agent can drive.** One MCP server, one agent skill,
 six interchangeable geometry engines, a validation layer that knows what
 "correct" means for print vs web vs game, and a Three.js viewer that turns a
@@ -15,6 +20,30 @@ off without re-reading a megabyte of vertices. forge3d is built around those.
 *The whole flow, rendered by forge3d itself — `create_shape` → `validate_model` →
 `make_viewer`. Every frame comes from the library's own CPU renderer, so the GIF
 cannot show anything the code does not produce.*
+
+## At a glance
+
+- **Six engines, one interface** — procedural (equation-driven), image-to-3D,
+  OpenSCAD, Blender, CadQuery (real B-rep, STEP export) and hosted text-to-3D
+  providers. Switch engine without rewriting the agent.
+- **Validation that knows the target** — watertightness, millimetre scale,
+  triangle budgets and print-vs-web rules, with a repair step that re-checks
+  dimensions after it fixes a mesh.
+- **The agent can see its own work** — a PNG preview after every build, and
+  `model_card` summaries instead of raw vertex data in the context window.
+- **Ship one HTML file** — `make_viewer` writes a self-contained Three.js page
+  anyone can open, no host required.
+- **Nothing to install to try it** — `forge3d demo` runs end to end with no
+  Blender, no OpenSCAD, no API key and no network.
+
+## Contents
+
+- [Try it in one command](#try-it-in-one-command) · [Install](#install)
+- [Quick start (agent)](#quick-start-agent) · [Quick start (human)](#quick-start-human-no-agent)
+- [The six engines](#the-six-engines) · [Image to 3D](#image-to-3d) · [Cloud providers](#cloud-providers)
+- [Make anything from an equation](#make-anything-from-an-equation) · [Procedural planets and scenes](#procedural-planets-and-scenes)
+- [Production behaviour](#production-behaviour) · [Three.js](#threejs) · [Multi-agent, multi-person](#multi-agent-multi-person)
+- [Security](#security) · [Honest limitations](#honest-limitations) · [Licence](#licence)
 
 ## Try it in one command
 
