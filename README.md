@@ -4,6 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 [![MCP](https://img.shields.io/badge/protocol-MCP-6f42c1.svg)](https://modelcontextprotocol.io)
+[M8ven Score](https://m8ven.ai/mcp/chaudharyvivek1-forge3d-17u116?s=readme)
 
 **A 3D-model toolchain any AI agent can drive.** One MCP server, one agent skill,
 six interchangeable geometry engines, a validation layer that knows what
