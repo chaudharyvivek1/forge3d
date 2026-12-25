@@ -70,7 +70,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/p/forge3d
+      url: https://pypi.org/p/forge3d-mcp
     permissions:
       id-token: write        # trusted publishing
     steps:

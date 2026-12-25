@@ -3,7 +3,7 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "forge3d"
+name = "forge3d-mcp"
 version = "0.7.0"
 description = "One MCP server + agent skill that lets any AI agent design, validate and ship 3D models, then view them in Three.js."
 readme = "README.md"

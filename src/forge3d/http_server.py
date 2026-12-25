@@ -445,7 +445,7 @@ def serve(mcp, cfg: HttpConfig) -> None:
         import uvicorn
     except ImportError:
         raise SystemExit(
-            "forge3d: HTTP transport needs uvicorn — pip install 'forge3d[http]'"
+            "forge3d: HTTP transport needs uvicorn — pip install 'forge3d-mcp[http]'"
         ) from None
 
     app = build_app(mcp, cfg)

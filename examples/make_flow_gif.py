@@ -151,7 +151,7 @@ def main() -> int:
         "03 · SHIP",
         "forge3d demo",
         "One command, base install only:\n"
-        "pip install forge3d && forge3d demo",
+        "pip install forge3d-mcp && forge3d demo",
         "github.com/chaudharyvivek1/forge3d",
     ))
 

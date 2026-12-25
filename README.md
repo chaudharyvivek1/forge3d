@@ -52,7 +52,7 @@ rebuilt and validated client-side with no install. See [Browser playground](#bro
 ## Try it in one command
 
 ```bash
-pip install "forge3d @ git+https://github.com/chaudharyvivek1/forge3d.git"
+pip install forge3d-mcp
 forge3d demo
 ```
 
@@ -136,7 +136,7 @@ brief ──► plan_model ──► create_model ──► validate_model ─�
 Straight from the repository — one line, no clone:
 
 ```bash
-pip install "forge3d @ git+https://github.com/chaudharyvivek1/forge3d.git"
+pip install forge3d-mcp
 ```
 
 Or for development, with the preview renderer:
@@ -147,12 +147,12 @@ cd forge3d
 pip install -e ".[render,dev]"
 ```
 
-> **PyPI:** publishing is automated — `.github/workflows/release.yml` builds the
-> sdist and wheel, runs `twine check`, installs the wheel in a clean venv and smoke
-> tests it, then publishes via PyPI **trusted publishing** on a `v*` tag. It is
-> waiting on a one-time setup step (below); until that is done,
-> `pip install forge3d` does not resolve and the `git+https://` line above is the
-> install path.
+> **PyPI:** the distribution name is `forge3d-mcp` — the name `forge3d` on PyPI
+> belongs to an unrelated project. `pip install forge3d-mcp` installs the
+> `forge3d` module and the `forge3d` / `forge3d-mcp` commands. Publishing is
+> automated: `.github/workflows/release.yml` builds the sdist and wheel, runs
+> `twine check`, installs the wheel in a clean venv and smoke tests it, then
+> publishes via PyPI **trusted publishing** on a `v*` tag.
 
 Optional engines — install only what you need:
 
@@ -208,7 +208,7 @@ Add to Claude Desktop, Cursor, or any MCP client:
 For a remote agent or your own app, run it over HTTP instead:
 
 ```bash
-pip install "forge3d[http]"
+pip install "forge3d-mcp[http]"
 
 forge3d-mcp --http 8000                                    # loopback only, no auth
 FORGE3D_HTTP_TOKEN=$(openssl rand -hex 32) \
