@@ -22,6 +22,10 @@ off without re-reading a megabyte of vertices. forge3d is built around those.
 `make_viewer`. Every frame comes from the library's own CPU renderer, so the GIF
 cannot show anything the code does not produce.*
 
+**Live in your browser:** <https://chaudharyvivek1.github.io/forge3d/> — all 15 equation-defined
+shape families, rebuilt and validated client-side with no install. It is a JavaScript port of
+`geometry/surfaces.py` and the `validate_model` checks, published from `docs/`.
+
 ## At a glance
 
 - **Six engines, one interface** — procedural (equation-driven), image-to-3D,

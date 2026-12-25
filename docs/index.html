@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>forge3d — browser playground</title>
+<meta name="description" content="Live, in-browser demo of forge3d: 15 equation-defined 3D shape families, generated and validated in your browser." />
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0d10;
+    --panel: #0e1115;
+    --card: rgba(16, 19, 24, .82);
+    --line: #1c232e;
+    --text: #e8ecf2;
+    --muted: #93a0b1;
+    --dim: #6f7a89;
+    --accent: #4f8cff;
+    --ok: #43c08a;
+    --warn: #e0a53a;
+    --err: #e5675f;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  body { font: 14px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: #8fb4ff; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+  header {
+    height: 56px; display: flex; align-items: center; gap: 14px;
+    padding: 0 18px; border-bottom: 1px solid var(--line); background: #0b0d10;
+  }
+  header .mark { font-weight: 700; letter-spacing: .01em; font-size: 16px; }
+  header .mark span { color: var(--accent); }
+  header .sub { color: var(--muted); font-size: 12px; }
+  header nav { margin-left: auto; display: flex; gap: 16px; font-size: 13px; }
+
+  .app {
+    display: grid; grid-template-areas: "side stage";
+    grid-template-columns: 340px 1fr;
+    height: calc(100dvh - 56px); min-height: 480px;
+  }
+  aside {
+    grid-area: side; overflow-y: auto; padding: 16px 16px 28px;
+    border-right: 1px solid var(--line); background: var(--panel);
+  }
+  #stage { grid-area: stage; position: relative; min-width: 0; overflow: hidden; }
+  #stage canvas { display: block; }
+
+  .label { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); margin: 0 0 6px; }
+  select, input[type=range] { width: 100%; }
+  select {
+    appearance: none; background: #141920; color: var(--text); border: 1px solid var(--line);
+    border-radius: 9px; padding: 9px 10px; font-size: 13px;
+  }
+  .eq {
+    margin: 12px 0 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+    background: #0b0e12; font-size: 12px; color: #c8d6ea; word-break: break-word;
+  }
+  .notes { color: var(--muted); font-size: 12px; margin: 0 0 12px; }
+  .tag { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--line); margin-bottom: 14px; }
+  .tag.closed { color: var(--ok); border-color: #1d4636; }
+  .tag.open { color: var(--warn); border-color: #4a3a1c; }
+
+  .ctl { margin: 0 0 12px; }
+  .ctl label { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .ctl output { color: var(--text); font-variant-numeric: tabular-nums; }
+  input[type=range] { accent-color: var(--accent); height: 22px; }
+
+  .divider { height: 1px; background: var(--line); margin: 16px 0; }
+
+  #hud {
+    position: absolute; top: 14px; left: 14px; width: 268px; padding: 12px 14px; border-radius: 12px;
+    background: var(--card); border: 1px solid rgba(255, 255, 255, .08); backdrop-filter: blur(10px);
+    font-size: 12px; pointer-events: none;
+  }
+  #hud h2 { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--text); letter-spacing: .01em; }
+  #card .row { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); line-height: 1.7; }
+  #card .row b { color: var(--text); font-weight: 500; text-align: right; }
+
+  #toolbar {
+    position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%);
+    display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; max-width: calc(100% - 24px);
+  }
+  #toolbar button {
+    appearance: none; border: 1px solid rgba(255, 255, 255, .1); background: rgba(16, 19, 24, .88);
+    color: #cfd6e0; padding: 8px 13px; border-radius: 9px; font-size: 12px; cursor: pointer;
+    backdrop-filter: blur(8px); transition: .15s; white-space: nowrap;
+  }
+  #toolbar button:hover { background: rgba(34, 40, 50, .96); color: #fff; }
+  #toolbar button.on { border-color: var(--accent); color: #8fb4ff; }
+  #toolbar .sep { width: 1px; background: rgba(255, 255, 255, .12); margin: 4px 2px; }
+
+  #validation {
+    position: absolute; top: 14px; right: 14px; width: 330px; max-height: calc(100% - 100px); overflow-y: auto;
+    padding: 12px 14px; border-radius: 12px; background: var(--card); border: 1px solid rgba(255, 255, 255, .08);
+    backdrop-filter: blur(10px); font-size: 12px;
+  }
+  #validation h2 { margin: 0 0 6px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); font-weight: 600; }
+  .verdict { font-weight: 600; margin-bottom: 8px; }
+  .verdict.pass { color: var(--ok); }
+  .verdict.fail { color: var(--err); }
+  #checks { list-style: none; margin: 0; padding: 0; }
+  #checks li { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; color: var(--muted); }
+  #checks .badge {
+    flex: 0 0 auto; font-size: 10px; text-transform: uppercase; letter-spacing: .04em;
+    padding: 1px 6px; border-radius: 5px; border: 1px solid var(--line); color: var(--dim);
+  }
+  #checks li.pass .badge { color: var(--ok); border-color: #1d4636; }
+  #checks li.warn .badge { color: var(--warn); border-color: #4a3a1c; }
+  #checks li.error .badge { color: var(--err); border-color: #4d2320; }
+  #checks code { color: #c8d6ea; }
+
+  .about { padding: 44px 22px 64px; border-top: 1px solid var(--line); background: #0b0d10; }
+  .about .wrap { max-width: 980px; margin: 0 auto; }
+  .about h2 { font-size: 20px; margin: 0 0 10px; }
+  .about h3 { font-size: 14px; margin: 26px 0 6px; color: #c8d6ea; }
+  .about p, .about li { color: var(--muted); font-size: 14px; }
+  .about ul { padding-left: 20px; }
+  .about img { width: 100%; max-width: 720px; border-radius: 12px; border: 1px solid var(--line); margin-top: 10px; display: block; }
+  .about .cap { font-size: 12px; color: var(--dim); margin-top: 6px; }
+  .pipeline { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 4px; font-size: 12px; }
+  .pipeline span { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; color: #c8d6ea; background: #0e1218; }
+
+  @media (max-width: 1200px) {
+    #validation { width: 290px; }
+    #hud { width: 232px; }
+  }
+  @media (max-width: 900px) {
+    .app { grid-template-areas: "stage" "side"; grid-template-columns: 1fr; height: auto; }
+    #stage { height: 68vh; min-height: 380px; }
+    aside { border-right: none; border-top: 1px solid var(--line); overflow: visible; }
+    #validation { position: static; width: auto; margin: 0; border-radius: 0; border: none; border-top: 1px solid var(--line); max-height: none; }
+    #hud { width: 210px; font-size: 11px; }
+    header .sub { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="mark">forge<span>3d</span></div>
+  <div class="sub">browser playground — geometry built and checked in this tab</div>
+  <nav>
+    <a href="https://github.com/chaudharyvivek1/forge3d">GitHub</a>
+    <a href="https://github.com/chaudharyvivek1/forge3d#readme">README</a>
+  </nav>
+</header>
+
+<main class="app">
+  <aside>
+    <p class="label">Shape family (<span id="shapeCount">15</span>)</p>
+    <select id="shape" aria-label="Shape family"></select>
+    <div class="eq"><code id="equation"></code></div>
+    <p class="notes" id="notes"></p>
+    <span class="tag closed" id="closedTag"></span>
+
+    <p class="label">Parameters</p>
+    <div id="params"></div>
+
+    <div class="divider"></div>
+
+    <div class="ctl">
+      <label for="res">resolution <output id="resOut">96</output></label>
+      <input id="res" type="range" min="24" max="192" step="8" value="96" />
+    </div>
+
+    <div class="ctl">
+      <label for="profile">validation profile</label>
+      <select id="profile">
+        <option value="print">print — watertight, mm, winding</option>
+        <option value="web">web — 250k triangle budget</option>
+        <option value="game">game — 60k budget, LOD</option>
+        <option value="cad">cad — same rules as print</option>
+        <option value="any">any — required checks only</option>
+      </select>
+    </div>
+  </aside>
+
+  <section id="stage">
+    <div id="hud">
+      <h2>model card</h2>
+      <div id="card"></div>
+    </div>
+
+    <div id="validation">
+      <h2>validate_model()</h2>
+      <div id="verdict" class="verdict"></div>
+      <ul id="checks"></ul>
+    </div>
+
+    <div id="toolbar">
+      <button id="btn-rotate" class="on">auto-rotate</button>
+      <button id="btn-wire">wireframe</button>
+      <button id="btn-grid" class="on">grid</button>
+      <button id="btn-reset">reset view</button>
+      <button id="btn-shot">snapshot PNG</button>
+      <button id="btn-stl">download STL</button>
+      <button id="btn-viewer">export viewer HTML</button>
+    </div>
+  </section>
+</main>
+
+<section class="about">
+  <div class="wrap">
+    <h2>What you are looking at</h2>
+    <p>
+      This page runs the geometry side of <a href="https://github.com/chaudharyvivek1/forge3d">forge3d</a>
+      entirely in your browser. Pick one of the 15 equation-defined shape families, move its parameters, and
+      the mesh is rebuilt, measured and validated on every frame — no server, no install, no Python process.
+    </p>
+
+    <div class="pipeline">
+      <span>create_shape → buildShape()</span>
+      <span>validate_model → validate()</span>
+      <span>make_viewer → export viewer HTML</span>
+      <span>export → binary STL</span>
+    </div>
+
+    <h3>How faithful is it?</h3>
+    <p>
+      <code>geometry.js</code> is a direct port of <code>src/forge3d/geometry/surfaces.py</code>: the same
+      builders, the same parameter names and defaults as <code>list_shapes()</code>, the same ring-stitching mesh
+      builder, the same winding repair. The port was checked against the Python builder on 27 shape and
+      parameter cases — vertex count, triangle count, extents, surface area and volume all matched.
+    </p>
+    <p>
+      The validation panel mirrors <code>src/forge3d/validate.py</code> for the checks that do not need trimesh:
+      the same check ids, severities and face budgets (print 2,000,000 · web 250,000 · game 60,000 triangles).
+      UVs and LODs are reported honestly as absent, because a procedural mesh has neither.
+    </p>
+    <p>
+      One caveat: <code>spherical_harmonic</code> draws its terms from <code>numpy.random.default_rng(seed)</code>.
+      Seeds 1–12 are precomputed from numpy and embedded, so those blobs match Python exactly; any other seed
+      falls back to a small in-browser PRNG and gives a different (but same-character) blob.
+    </p>
+
+    <h3>The whole flow, rendered by forge3d itself</h3>
+    <img src="./demo/flow.gif" alt="forge3d flow: a prompt becomes a model, the model turns, and a viewer page is written" loading="lazy" />
+    <p class="cap">
+      <code>create_shape</code> → <code>validate_model</code> → <code>make_viewer</code>, rendered by the library's
+      own CPU renderer.
+    </p>
+
+    <h3>Run the real thing</h3>
+    <p>
+      <code>pip install "forge3d @ git+https://github.com/chaudharyvivek1/forge3d.git"</code> then
+      <code>forge3d demo</code> — no Blender, no OpenSCAD, no API key, no network.
+    </p>
+    <p>
+      Source of this page: <a href="https://github.com/chaudharyvivek1/forge3d/tree/main/docs">docs/</a>
+      (<code>index.html</code>, <code>playground.js</code>, <code>geometry.js</code>; three.js r169 is vendored under
+      <code>vendor/</code> so the page needs no CDN).
+    </p>
+  </div>
+</section>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three/three.module.js",
+    "three/addons/": "./vendor/three/addons/"
+  }
+}
+</script>
+<script type="module" src="./playground.js"></script>
+<script>
+  // If three.js cannot be fetched (blocked CDN), say so instead of showing a blank box.
+  setTimeout(function () {
+    var stage = document.getElementById('stage');
+    if (stage && !stage.querySelector('canvas')) {
+      stage.insertAdjacentHTML('afterbegin',
+        '<p style="padding:24px;color:#93a0b1">The 3D view did not start. ' +
+        'This page needs a browser with WebGL and ES modules; try a current Chrome, Firefox, Safari or Edge.</p>');
+    }
+  }, 6000);
+</script>
+</body>
+</html>
