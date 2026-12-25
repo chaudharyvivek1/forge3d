@@ -267,8 +267,10 @@
     <p>
       <code>geometry.js</code> is a direct port of <code>src/forge3d/geometry/surfaces.py</code>: the same
       builders, the same parameter names and defaults as <code>list_shapes()</code>, the same ring-stitching mesh
-      builder, the same winding repair. The port was checked against the Python builder on 27 shape and
-      parameter cases — vertex count, triangle count, extents, surface area and volume all matched.
+      builder, the same winding repair. It is checked against the Python builders on 34 cases — the 15 surface
+      families, 12 parameter variations, 6 planets and the chair
+      (<a href="https://github.com/chaudharyvivek1/forge3d/tree/main/docs/port-check">docs/port-check</a>) —
+      comparing vertex count, triangle count, extents, surface area, volume, watertightness and body count.
     </p>
     <p>
       The validation panel mirrors <code>src/forge3d/validate.py</code> for the checks that do not need trimesh:
