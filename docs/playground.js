@@ -28,7 +28,13 @@ const RANGES = {
   catenoid: { c: [0.2, 1.5, 0.02], height: [0.2, 2, 0.05] },
   menger_sponge: { level: [1, 3, 1], size: [1, 5, 0.5] },
   bumpy_sphere: { radius: [0.3, 2, 0.05], amplitude: [0, 0.5, 0.01], freq_u: [1, 12, 1], freq_v: [1, 12, 1] },
+  planet: { seed: [1, 20, 1], subdivisions: [3, 6, 1], radius: [50, 150, 5], terrain_amplitude: [0.01, 0.09, 0.005], roughness: [0.4, 2.5, 0.1], crater_density: [0, 1, 0.05], canyon_depth: [0, 0.15, 0.005] },
+  procedural_chair: { SEAT_W: [300, 620, 10], SEAT_D: [300, 560, 10], SEAT_H: [20, 80, 5], SEAT_Z: [300, 520, 10], BACK_H: [250, 600, 10], BACK_T: [12, 60, 2], LEG_W: [20, 60, 2], LEG_INSET: [0, 60, 2] },
+  klein_bottle: { a: [0.5, 4, 0.1] },
+  sierpinski_tetrahedron: { level: [1, 4, 1], size: [1, 4, 0.5] },
 };
+
+const PALETTE_OPTIONS = ['mars', 'moon', 'ice'];
 
 const LATHE_PROFILES = {
   'vase (default)': [[0, 0], [0.6, 0], [0.75, 0.5], [0.45, 1.4], [0.7, 2.0], [0.5, 2.4], [0, 2.4]],
@@ -50,6 +56,7 @@ const state = {
   autoRotate: true,
   wireframe: false,
   grid: true,
+  gallery: false,
 };
 
 let mesh = null;
@@ -118,6 +125,23 @@ function resize() {
 }
 new ResizeObserver(resize).observe(stage);
 
+const VIEW_DIRS = {
+  iso: [0.72, 0.5, 0.72],
+  front: [0, 0, 1],
+  side: [1, 0, 0],
+  top: [0, 1, 0.0001],
+};
+let lastFit = { centre: new THREE.Vector3(), dist: 1 };
+
+function setView(name = 'iso') {
+  if (state.gallery) return;
+  const d = VIEW_DIRS[name] || VIEW_DIRS.iso;
+  const { centre, dist } = lastFit;
+  camera.position.set(centre.x + dist * d[0], centre.y + dist * d[1], centre.z + dist * d[2]);
+  controls.target.copy(centre);
+  controls.update();
+}
+
 function frameModel() {
   const st = stats(mesh);
   const centre = new THREE.Vector3(
@@ -125,10 +149,11 @@ function frameModel() {
   );
   const maxDim = Math.max(...st.extents) || 1;
   const dist = (maxDim / (2 * Math.tan((camera.fov * Math.PI) / 360))) * 1.9;
-  controls.target.copy(centre);
+  lastFit = { centre, dist };
   camera.near = maxDim / 500;
   camera.far = maxDim * 500;
   camera.position.set(centre.x + dist * 0.72, centre.y + dist * 0.5, centre.z + dist * 0.72);
+  controls.target.copy(centre);
   camera.updateProjectionMatrix();
   controls.update();
   grid.scale.setScalar(maxDim / 5);
@@ -137,8 +162,129 @@ function frameModel() {
   meshObject.position.set(-centre.x, -centre.y, -centre.z);
 }
 
+/* ---- gallery: every family at once, one click opens one ---- */
+const galleryGroup = new THREE.Group();
+galleryGroup.visible = false;
+scene.add(galleryGroup);
+let galleryBuilt = false;
+
+function labelSprite(text) {
+  const c = document.createElement('canvas');
+  c.width = 320; c.height = 64;
+  const ctx = c.getContext('2d');
+  ctx.font = '600 30px ui-sans-serif, system-ui, sans-serif';
+  ctx.fillStyle = '#c8d6ea';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, 160, 34);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }));
+  sprite.scale.set(1.7, 0.34, 1);
+  return sprite;
+}
+
+function buildGallery() {
+  if (galleryBuilt) return;
+  const names = Object.keys(SHAPES);
+  const cols = Math.ceil(Math.sqrt(names.length));
+  const rows = Math.ceil(names.length / cols);
+  const cell = 2.4;
+  names.forEach((name, k) => {
+    const m = buildShape(name, {}, 40);
+    const st = stats(m);
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(m.positions), 3));
+    geom.setIndex(new THREE.BufferAttribute(m.indices, 1));
+    if (m.colors) geom.setAttribute('color', new THREE.BufferAttribute(Float32Array.from(m.colors), 3));
+    geom.computeVertexNormals();
+    const mat = new THREE.MeshStandardMaterial({
+      color: m.colors ? 0xffffff : 0x9fb4d8, vertexColors: !!m.colors,
+      metalness: m.colors ? 0 : 0.35, roughness: m.colors ? 0.9 : 0.32, side: THREE.DoubleSide,
+    });
+    const obj = new THREE.Mesh(geom, mat);
+    obj.position.set(-(st.min[0] + st.max[0]) / 2, -(st.min[1] + st.max[1]) / 2, -(st.min[2] + st.max[2]) / 2);
+    const spin = new THREE.Group();
+    spin.add(obj);
+    const maxExt = Math.max(...st.extents) || 1;
+    spin.scale.setScalar(1.5 / maxExt);
+    const col = k % cols, row = Math.floor(k / cols);
+    const holder = new THREE.Group();
+    holder.add(spin);
+    const label = labelSprite(name);
+    label.position.set(0, -0.98, 0);
+    holder.add(label);
+    holder.position.set((col - (cols - 1) / 2) * cell, -(row - (rows - 1) / 2) * cell, 0);
+    holder.userData = { name, spin };
+    galleryGroup.add(holder);
+  });
+  galleryBuilt = true;
+}
+
+function enterGallery() {
+  buildGallery();
+  state.gallery = true;
+  meshObject.visible = false;
+  grid.visible = false;
+  ground.visible = false;
+  galleryGroup.visible = true;
+  controls.autoRotate = false;
+  document.body.classList.add('gallery-mode');
+  const n = Object.keys(SHAPES).length;
+  const cols = Math.ceil(Math.sqrt(n)), rows = Math.ceil(n / cols);
+  const width = 2.4 * cols + 1.6;
+  const height = 2.4 * rows + 2.0;
+  const dist = Math.max(width / camera.aspect, height) / (2 * Math.tan((camera.fov * Math.PI) / 360)) * 1.14;
+  controls.target.set(0, 1.85, 0);
+  camera.position.set(0, 1.85, dist);
+  camera.near = 0.1; camera.far = 200;
+  camera.updateProjectionMatrix();
+  controls.update();
+  document.getElementById('btn-gallery').classList.add('on');
+}
+
+function exitGallery() {
+  state.gallery = false;
+  galleryGroup.visible = false;
+  meshObject.visible = true;
+  grid.visible = state.grid;
+  ground.visible = state.grid;
+  controls.autoRotate = state.autoRotate;
+  document.getElementById('btn-gallery').classList.remove('on');
+  document.body.classList.remove('gallery-mode');
+  frameModel();
+}
+
+const raycaster = new THREE.Raycaster();
+let downAt = null;
+renderer.domElement.addEventListener('pointerdown', (e) => { downAt = [e.clientX, e.clientY]; });
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!state.gallery || !downAt) return;
+  const moved = Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]);
+  downAt = null;
+  if (moved > 6) return;                       // a drag, not a click
+  const rect = renderer.domElement.getBoundingClientRect();
+  const ndc = new THREE.Vector2(
+    ((e.clientX - rect.left) / rect.width) * 2 - 1,
+    -((e.clientY - rect.top) / rect.height) * 2 + 1,
+  );
+  raycaster.setFromCamera(ndc, camera);
+  const hits = raycaster.intersectObjects(galleryGroup.children, true);
+  if (!hits.length) return;
+  let node = hits[0].object;
+  while (node && !node.userData.name) node = node.parent;
+  if (node) {
+    exitGallery();
+    shapeSelect.value = node.userData.name;
+    selectShape(node.userData.name);
+  }
+});
+
 function animate() {
   requestAnimationFrame(animate);
+  if (state.gallery) {
+    for (const holder of galleryGroup.children) holder.userData.spin.rotation.y += 0.008;
+  }
   controls.update();
   renderer.render(scene, camera);
 }
@@ -171,10 +317,17 @@ function rebuild(reframe = false) {
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(mesh.positions), 3));
   geom.setIndex(new THREE.BufferAttribute(mesh.indices, 1));
+  const hasColours = !!mesh.colors;      // planet: vertex colours from the height field
+  if (hasColours) geom.setAttribute('color', new THREE.BufferAttribute(Float32Array.from(mesh.colors), 3));
   geom.computeVertexNormals();
   geom.computeBoundingSphere();
   meshObject.geometry.dispose();
   meshObject.geometry = geom;
+  material.vertexColors = hasColours;
+  material.color.set(hasColours ? 0xffffff : 0x9fb4d8);
+  material.metalness = hasColours ? 0.0 : 0.35;
+  material.roughness = hasColours ? 0.9 : 0.32;
+  material.needsUpdate = true;
 
   if (reframe) frameModel();
   renderStats(ms);
@@ -221,11 +374,24 @@ function renderReport() {
 const shapeSelect = document.getElementById('shape');
 const paramsBox = document.getElementById('params');
 
+const FAMILY_ORDER = ['surface', 'swept', 'solid_of_revolution', 'mechanical', 'fractal', 'procedural'];
+const byFamily = new Map();
 for (const key of Object.keys(SHAPES)) {
-  const opt = document.createElement('option');
-  opt.value = key;
-  opt.textContent = `${key} — ${SHAPES[key].family}`;
-  shapeSelect.appendChild(opt);
+  const fam = SHAPES[key].family || 'surface';
+  if (!byFamily.has(fam)) byFamily.set(fam, []);
+  byFamily.get(fam).push(key);
+}
+for (const fam of [...new Set([...FAMILY_ORDER, ...byFamily.keys()])]) {
+  if (!byFamily.has(fam)) continue;
+  const og = document.createElement('optgroup');
+  og.label = `${fam.replace(/_/g, ' ')} (${byFamily.get(fam).length})`;
+  for (const key of byFamily.get(fam)) {
+    const opt = document.createElement('option');
+    opt.value = key;
+    opt.textContent = key;
+    og.appendChild(opt);
+  }
+  shapeSelect.appendChild(og);
 }
 shapeSelect.value = state.shape;
 
@@ -238,6 +404,41 @@ function buildParamControls() {
   paramsBox.innerHTML = '';
   const ranges = RANGES[state.shape] || {};
   for (const [name, def] of Object.entries(spec.params)) {
+    if (typeof def === 'boolean') {
+      const row = document.createElement('div');
+      row.className = 'ctl ctl-check';
+      row.innerHTML = `<label for="p-${name}">${name}<output>${state.params[name]}</output></label>`;
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.id = `p-${name}`;
+      cb.checked = !!state.params[name];
+      cb.onchange = () => {
+        state.params[name] = cb.checked;
+        row.querySelector('output').textContent = String(cb.checked);
+        scheduleRebuild(false);
+      };
+      row.appendChild(cb);
+      paramsBox.appendChild(row);
+      continue;
+    }
+    if (typeof def === 'string') {
+      const row = document.createElement('div');
+      row.className = 'ctl';
+      row.innerHTML = `<label for="p-${name}">${name}</label>`;
+      const sel = document.createElement('select');
+      sel.id = `p-${name}`;
+      for (const o of PALETTE_OPTIONS) {
+        const opt = document.createElement('option');
+        opt.value = o;
+        opt.textContent = o;
+        sel.appendChild(opt);
+      }
+      sel.value = state.params[name] ?? def;
+      sel.onchange = () => { state.params[name] = sel.value; scheduleRebuild(false); };
+      row.appendChild(sel);
+      paramsBox.appendChild(row);
+      continue;
+    }
     if (Array.isArray(def) || def === null) {
       // lathe profile: pick one of the preset outlines
       const row = document.createElement('div');
@@ -328,7 +529,11 @@ btnGrid.onclick = () => {
   ground.visible = state.grid;
   btnGrid.classList.toggle('on', state.grid);
 };
-document.getElementById('btn-reset').onclick = () => frameModel();
+document.getElementById('btn-reset').onclick = () => { if (state.gallery) enterGallery(); else frameModel(); };
+document.getElementById('btn-gallery').onclick = () => { if (state.gallery) exitGallery(); else enterGallery(); };
+for (const btn of document.querySelectorAll('[data-view]')) {
+  btn.onclick = () => { if (state.gallery) exitGallery(); setView(btn.dataset.view); };
+}
 document.getElementById('btn-shot').onclick = () => {
   renderer.render(scene, camera);
   download(`forge3d-${state.shape}.png`, renderer.domElement.toDataURL('image/png'));
@@ -371,6 +576,11 @@ function viewerHtml(m, name, params) {
     return btoa(s);
   };
   const st = stats(m);
+  const colLine = m.colors ? `const C = "${b64(new Float32Array(m.colors).buffer)}";\n` : '';
+  const colAttr = m.colors ? 'geom.setAttribute("color", new THREE.BufferAttribute(toF32(C), 3));\n' : '';
+  const matLine = m.colors
+    ? 'new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, metalness: 0.0, roughness: 0.9, side: THREE.DoubleSide })'
+    : 'new THREE.MeshStandardMaterial({ color: 0x9fb4d8, metalness: 0.35, roughness: 0.32, side: THREE.DoubleSide })';
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -391,6 +601,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 const P = "${b64(pos.buffer)}", I = "${b64(idx.buffer)}";
+${colLine}
 const toF32 = (s) => { const b = atob(s), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return new Float32Array(u.buffer); };
 const toU32 = (s) => { const b = atob(s), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return new Uint32Array(u.buffer); };
 const positions = toF32(P), indices = toU32(I);
@@ -409,8 +620,8 @@ const key = new THREE.DirectionalLight(0xffffff, 2.2); key.position.set(4, 7, 5)
 const geom = new THREE.BufferGeometry();
 geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
 geom.setIndex(new THREE.BufferAttribute(indices, 1));
-geom.computeVertexNormals();
-const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial({ color: 0x9fb4d8, metalness: 0.35, roughness: 0.32, side: THREE.DoubleSide }));
+${colAttr}geom.computeVertexNormals();
+const mesh = new THREE.Mesh(geom, ${matLine});
 scene.add(mesh);
 geom.computeBoundingBox();
 const c = geom.boundingBox.getCenter(new THREE.Vector3()), s = geom.boundingBox.getSize(new THREE.Vector3());
@@ -432,6 +643,7 @@ const wantedShape = hash.get('shape');
 const wantedProfile = hash.get('profile');
 if (wantedProfile && ['print', 'web', 'game', 'cad', 'any'].includes(wantedProfile)) state.profile = wantedProfile;
 selectShape(wantedShape && SHAPES[wantedShape] ? wantedShape : 'supershape');
+if (hash.get('view') === 'gallery') enterGallery();
 document.getElementById('res').value = state.resolution;
 document.getElementById('resOut').textContent = String(state.resolution);
 document.getElementById('profile').value = state.profile;

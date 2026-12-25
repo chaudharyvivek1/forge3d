@@ -22,9 +22,8 @@ off without re-reading a megabyte of vertices. forge3d is built around those.
 `make_viewer`. Every frame comes from the library's own CPU renderer, so the GIF
 cannot show anything the code does not produce.*
 
-**Live in your browser:** <https://chaudharyvivek1.github.io/forge3d/> — all 15 equation-defined
-shape families, rebuilt and validated client-side with no install. It is a JavaScript port of
-`geometry/surfaces.py` and the `validate_model` checks, published from `docs/`.
+**Live in your browser:** <https://chaudharyvivek1.github.io/forge3d/> — 19 model families,
+rebuilt and validated client-side with no install. See [Browser playground](#browser-playground).
 
 ## At a glance
 
@@ -43,7 +42,7 @@ shape families, rebuilt and validated client-side with no install. It is a JavaS
 
 ## Contents
 
-- [Try it in one command](#try-it-in-one-command) · [Install](#install)
+- [Browser playground](#browser-playground) · [Try it in one command](#try-it-in-one-command) · [Install](#install)
 - [Quick start (agent)](#quick-start-agent) · [Quick start (human)](#quick-start-human-no-agent)
 - [The six engines](#the-six-engines) · [Image to 3D](#image-to-3d) · [Cloud providers](#cloud-providers)
 - [Make anything from an equation](#make-anything-from-an-equation) · [Procedural planets and scenes](#procedural-planets-and-scenes)
@@ -65,6 +64,48 @@ is optional on top of that.
 *Nothing in that image is stock: the geometry came from `examples/procedural_chair.py`
 and the render from `forge3d.render` — the same loop an agent runs.
 Open `examples/chair.html` for the interactive version.*
+
+---
+
+## Browser playground
+
+**Live:** <https://chaudharyvivek1.github.io/forge3d/> — the geometry side of forge3d, running in the tab. No install, no server, no CDN.
+
+![The forge3d browser playground: shape picker and parameters on the left, the model card and validate_model() panel over the viewport](docs/demo/playground.png)
+
+19 model families, each with live parameter sliders, a model card (triangles, extents, volume,
+area, body count, build time) and the `validate_model()` checks for the `print`, `web`, `game`
+or `cad` profile:
+
+- the **15 equation-defined shapes** from `geometry/surfaces.py`
+- **`planet`** — `geometry/planets.py`: 3D value-noise fBm on an icosphere, analytic craters, an
+  optional great-circle canyon, vertex colours from the height field, three palettes
+- **`procedural_chair`** — `examples/procedural_chair.py`, eight boxes from eight millimetre dimensions
+- **`klein_bottle`** and **`sierpinski_tetrahedron`** — playground-only additions, labelled as such
+
+| Gallery — all 19 at once, click one to open it | A planet from `geometry/planets.py` |
+|---|---|
+| ![gallery](docs/demo/playground-gallery.png) | ![planet](docs/demo/playground-planet.png) |
+
+Also on the page: **gallery** view, **iso / front / side / top** camera presets, wireframe, grid,
+auto-rotate, **snapshot PNG**, **download STL**, **export viewer HTML** (the `make_viewer`
+counterpart) and deep links (`#shape=planet&profile=print`, `#view=gallery`).
+
+The geometry is a JavaScript port of the Python builders (`docs/geometry.js`), checked against the
+real thing rather than asserted:
+
+```bash
+python3 docs/port-check/check.py && node docs/port-check/check.mjs
+# -> all 34 cases match
+```
+
+34 cases — all 15 surface families, 12 parameter variations, 6 planets and the chair — compared on
+vertex count, triangle count, extents, surface area, volume, watertightness and body count. The two
+places where the browser is deliberately not bit-identical (a seeded RNG for `spherical_harmonic`
+seeds outside 1–12, and the planet's crater jitter) are written down, not hidden.
+
+Full write-up — parameter tables, the check list, the `geometry.js` API, how to add a family:
+**[docs/playground.md](docs/playground.md)**.
 
 ---
 

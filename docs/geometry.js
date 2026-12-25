@@ -156,7 +156,7 @@ export function fixWinding(mesh) {
  * array of [x,y,z]. capStart/capEnd: 'flat' | 'apex' | null. loop: close
  * the last ring back to the first (tubes that have no ends).
  */
-export function ringsToMesh(rings, capStart = 'flat', capEnd = 'flat', loop = false) {
+export function ringsToMesh(rings, capStart = 'flat', capEnd = 'flat', loop = false, flip = false) {
   const n = rings.length, nu = rings[0].length;
   const positions = [];
   const idx = [];
@@ -186,10 +186,14 @@ export function ringsToMesh(rings, capStart = 'flat', capEnd = 'flat', loop = fa
   for (const r of rows) {
     const r2 = (r + 1) % n;
     const a = idx[r], b = idx[r2];
+    // flip=true closes the loop with the ring reversed — the Klein bottle
+    // identifies (u, v) with (u + 2π, -v), so its seam is a mirror, not a match
+    const map = flip && r === n - 1 ? (i) => (nu - i) % nu : (i) => i;
     for (let i = 0; i < nu; i++) {
       const i2 = (i + 1) % nu;
-      faces.push(a[i], b[i], b[i2]);
-      faces.push(a[i], b[i2], a[i2]);
+      const bi = map(i), bi2 = map(i2);
+      faces.push(a[i], b[bi], b[bi2]);
+      faces.push(a[i], b[bi2], a[i2]);
     }
   }
   if (capStart === 'flat') {
@@ -534,16 +538,283 @@ function bumpySphere(p, nu, nv) {
   return sphericalSurface((t, ph) => radius * (1 + amplitude * Math.sin(freqU * t) * Math.sin(freqV * ph)), nu, nv);
 }
 
+
+/* ------------------------------------------------------------------ */
+/* additions to the browser build: the planet generator, the procedural */
+/* chair example, and two classic surfaces                             */
+/* ------------------------------------------------------------------ */
+
+/** Unit icosphere — the same vertex counts trimesh.creation.icosphere gives. */
+export function icosphere(subdivisions = 4) {
+  const t = (1 + Math.sqrt(5)) / 2;
+  let verts = [
+    [-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0],
+    [0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t],
+    [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1],
+  ].map(unit);
+  let faces = [
+    [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
+    [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+    [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
+    [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+  ];
+  for (let s = 0; s < subdivisions; s++) {
+    const cache = new Map();
+    const mid = (a, b) => {
+      const key = a < b ? `${a},${b}` : `${b},${a}`;
+      let m = cache.get(key);
+      if (m === undefined) {
+        m = verts.length;
+        verts.push(unit([verts[a][0] + verts[b][0], verts[a][1] + verts[b][1], verts[a][2] + verts[b][2]]));
+        cache.set(key, m);
+      }
+      return m;
+    };
+    const next = [];
+    for (const [a, b, c] of faces) {
+      const ab = mid(a, b), bc = mid(b, c), ca = mid(c, a);
+      next.push([a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]);
+    }
+    faces = next;
+  }
+  const positions = new Float64Array(verts.length * 3);
+  verts.forEach((v, i) => positions.set(v, i * 3));
+  return { positions, indices: Uint32Array.from(faces.flat()) };
+}
+
+/* --- deterministic value noise: the same hash as planets.py --- */
+function hash3(ix, iy, iz, seed) {
+  let h = (Math.imul(ix, 374761393) + Math.imul(iy, 668265263)
+    + Math.imul(iz, 1274126177) + Math.imul(seed, 2654435761)) >>> 0;
+  const out = [0, 0, 0];
+  for (let k = 0; k < 3; k++) {
+    h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+    out[k] = (h % 10007) / 10007 - 0.5;
+  }
+  return out;
+}
+
+function valueNoise(x, y, z, seed) {
+  const bx = Math.floor(x), by = Math.floor(y), bz = Math.floor(z);
+  const fx = x - bx, fy = y - by, fz = z - bz;
+  const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy), sz = fz * fz * (3 - 2 * fz);
+  let total = 0;
+  for (let dx = 0; dx < 2; dx++) {
+    const wx = dx ? sx : 1 - sx;
+    for (let dy = 0; dy < 2; dy++) {
+      const wy = dy ? sy : 1 - sy;
+      for (let dz = 0; dz < 2; dz++) {
+        const wz = dz ? sz : 1 - sz;
+        const g = hash3(bx + dx, by + dy, bz + dz, seed);
+        total += wx * wy * wz * (g[0] * (x - (bx + dx)) + g[1] * (y - (by + dy)) + g[2] * (z - (bz + dz)));
+      }
+    }
+  }
+  return Math.max(-0.5, Math.min(0.5, total));
+}
+
+function fbm(x, y, z, seed, octaves = 5, lacunarity = 2, gain = 0.5) {
+  let total = 0, amp = 1, freq = 1, norm = 0;
+  for (let o = 0; o < octaves; o++) {
+    total += amp * valueNoise(x * freq, y * freq, z * freq, seed + o * 101);
+    norm += amp;
+    amp *= gain;
+    freq *= lacunarity;
+  }
+  return total / Math.max(norm, 1e-9);
+}
+
+const ridged = (x, y, z, seed, octaves = 4) => 1 - Math.abs(fbm(x, y, z, seed, octaves)) * 2;
+
+const PLANET_PALETTES = {
+  mars: { low: [0.28, 0.11, 0.07], mid: [0.60, 0.27, 0.15], high: [0.82, 0.48, 0.30] },
+  moon: { low: [0.22, 0.22, 0.24], mid: [0.45, 0.45, 0.47], high: [0.72, 0.72, 0.74] },
+  ice: { low: [0.10, 0.22, 0.36], mid: [0.45, 0.68, 0.86], high: [0.90, 0.96, 1.00] },
+};
+
+function gauss(rnd) {
+  const u = Math.max(rnd(), 1e-12), v = rnd();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(TAU * v);
+}
+
+/** PlanetParams + generate_planet() from geometry/planets.py, in the browser. */
+function planet(p) {
+  const radius = +(p.radius ?? 100), seed = Math.trunc(p.seed ?? 0);
+  const subdiv = Math.max(2, Math.min(7, Math.trunc(p.subdivisions ?? 5)));
+  const amp = +(p.terrain_amplitude ?? 0.035), rough = +(p.roughness ?? 1);
+  const density = +(p.crater_density ?? 0.55);
+  const canyonOn = p.canyon === true || p.canyon === 'true';
+  const canyonDepth = +(p.canyon_depth ?? 0.05), canyonWidth = +(p.canyon_width ?? 0.10);
+  const palette = PLANET_PALETTES[String(p.palette ?? 'mars').toLowerCase()] || PLANET_PALETTES.mars;
+
+  // impact sites: Fibonacci sphere, jittered — bowl and rim per crater
+  const sites = [];
+  if (density > 0) {
+    const rnd = mulberry32((seed + 977) >>> 0);
+    const count = Math.floor(28 * density) + 4;
+    for (let k = 0; k < count; k++) {
+      const i = k + 0.5;
+      const phi = Math.acos(1 - (2 * i) / count);
+      const theta = Math.PI * (1 + Math.sqrt(5)) * i;
+      let c = [Math.cos(theta) * Math.sin(phi), Math.sin(theta) * Math.sin(phi), Math.cos(phi)];
+      c = unit([c[0] + 0.06 * gauss(rnd), c[1] + 0.06 * gauss(rnd), c[2] + 0.06 * gauss(rnd)]);
+      sites.push({ c, r: 0.015 + rnd() * (0.09 - 0.015) });
+    }
+  }
+
+  let canyonNormal = null;
+  if (canyonOn) {
+    const rnd = mulberry32((seed + 31337) >>> 0);
+    canyonNormal = unit([gauss(rnd), gauss(rnd), gauss(rnd)]);
+  }
+
+  const ico = icosphere(subdiv);
+  const nv = ico.positions.length / 3;
+  const positions = new Float64Array(ico.positions.length);
+  const height = new Float64Array(nv);
+  let hmin = Infinity, hmax = -Infinity;
+
+  for (let i = 0; i < nv; i++) {
+    const dx = ico.positions[i * 3], dy = ico.positions[i * 3 + 1], dz = ico.positions[i * 3 + 2];
+    const base = fbm(dx * 1.6 * rough, dy * 1.6 * rough, dz * 1.6 * rough, seed, 6);
+    const detail = 0.35 * fbm(dx * 7 * rough, dy * 7 * rough, dz * 7 * rough, seed + 41, 4);
+    let relief = (base + detail) * amp * 2.2;
+
+    let craters = 0;
+    for (const { c, r } of sites) {
+      const d = Math.acos(Math.max(-1, Math.min(1, dx * c[0] + dy * c[1] + dz * c[2])));
+      const x = d / r;
+      if (x < 1.0) craters += -(1.0 - x * x) * 0.75;
+      if (x >= 0.85 && x < 1.35) craters += Math.exp(-((x - 1.1) ** 2) / 0.006) * 0.28;
+    }
+    relief += craters * amp * 2.4;
+
+    if (canyonNormal) {
+      const dist = Math.abs(dx * canyonNormal[0] + dy * canyonNormal[1] + dz * canyonNormal[2]);
+      const width = canyonWidth * (1 + 0.45 * fbm(dx * 3, dy * 3, dz * 3, seed + 5, 3));
+      const inside = Math.max(0, Math.min(1, 1 - dist / Math.max(width, 1e-6)));
+      const walls = 0.7 + 0.6 * ridged(dx * 6, dy * 6, dz * 6, seed + 11, 3);
+      relief += -inside * walls * canyonDepth;
+    }
+
+    const h = Math.max(-0.35, Math.min(0.35, relief));
+    height[i] = h;
+    if (h < hmin) hmin = h;
+    if (h > hmax) hmax = h;
+    const rr = radius * (1 + h);
+    positions[i * 3] = dx * rr; positions[i * 3 + 1] = dy * rr; positions[i * 3 + 2] = dz * rr;
+  }
+
+  // vertex colours from the same height field — the albedo agrees with the silhouette
+  const span = hmax - hmin || 1;
+  const colors = new Float32Array(nv * 3);
+  const lin = (c) => Math.pow(c, 2.2);          // palette values are sRGB
+  for (let i = 0; i < nv; i++) {
+    const t = Math.max(0, Math.min(1, (height[i] - hmin) / span));
+    const lo = palette.low, mid = palette.mid, hi = palette.high;
+    for (let k = 0; k < 3; k++) {
+      const c = t < 0.5 ? lo[k] + (mid[k] - lo[k]) * (t / 0.5) : mid[k] + (hi[k] - mid[k]) * ((t - 0.5) / 0.5);
+      colors[i * 3 + k] = lin(Math.max(0, Math.min(1, c)));
+    }
+  }
+
+  const mesh = { positions, indices: ico.indices, colors };
+  mesh.name = 'planet';
+  return mesh;
+}
+
+/* --- boxes for the procedural chair (examples/procedural_chair.py) --- */
+function addBox(positions, faces, extents, translate = [0, 0, 0], rotX = 0) {
+  const [sx, sy, sz] = [extents[0] / 2, extents[1] / 2, extents[2] / 2];
+  const corner = [[-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1], [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]];
+  const quad = [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [2, 3, 7], [2, 7, 6], [0, 4, 7], [0, 7, 3], [1, 2, 6], [1, 6, 5]];
+  const base = positions.length / 3;
+  const c = Math.cos(rotX), s = Math.sin(rotX);
+  for (const [cx, cy, cz] of corner) {
+    const x = cx * sx, y = cy * sy, z = cz * sz;
+    positions.push(x + translate[0], y * c - z * s + translate[1], y * s + z * c + translate[2]);
+  }
+  for (const [a, b, d] of quad) faces.push(base + a, base + b, base + d);
+}
+
+function proceduralChair(p) {
+  const SEAT_W = +(p.SEAT_W ?? 420), SEAT_D = +(p.SEAT_D ?? 400);
+  const SEAT_H = +(p.SEAT_H ?? 45), SEAT_Z = +(p.SEAT_Z ?? 430);
+  const BACK_H = +(p.BACK_H ?? 400), BACK_T = +(p.BACK_T ?? 28);
+  const LEG_W = +(p.LEG_W ?? 34), LEG_INSET = +(p.LEG_INSET ?? 22);
+
+  const positions = [], faces = [];
+  addBox(positions, faces, [SEAT_W, SEAT_D, SEAT_H], [0, 0, SEAT_Z]);
+  addBox(positions, faces, [SEAT_W, BACK_T, BACK_H],
+    [0, -SEAT_D / 2 + BACK_T, SEAT_Z + SEAT_H / 2 + BACK_H / 2], 0.14);
+  const legH = SEAT_Z - SEAT_H / 2;
+  for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
+    addBox(positions, faces, [LEG_W, LEG_W, legH],
+      [sx * (SEAT_W / 2 - LEG_INSET - LEG_W / 2), sy * (SEAT_D / 2 - LEG_INSET - LEG_W / 2), legH / 2]);
+  }
+  const braceZ = legH * 0.32;
+  for (const sy of [-1, 1]) {
+    addBox(positions, faces, [SEAT_W - 2 * LEG_INSET, 18, 26],
+      [0, sy * (SEAT_D / 2 - LEG_INSET - LEG_W / 2), braceZ]);
+  }
+  return fixWinding(finalize(positions, faces, false));
+}
+
+/** Figure-8 Klein bottle — one side, no edge, closed surface. */
+function kleinBottle(p, nu, nv) {
+  const a = +(p.a ?? 2.0);
+  const rings = [];
+  for (let i = 0; i < nu; i++) {
+    const u = (i / nu) * TAU;
+    const ring = [];
+    for (let j = 0; j < nv; j++) {
+      const v = (j / nv) * TAU;
+      const r = a + Math.cos(u / 2) * Math.sin(v) - Math.sin(u / 2) * Math.sin(2 * v);
+      ring.push([r * Math.cos(u), r * Math.sin(u),
+        Math.sin(u / 2) * Math.sin(v) + Math.cos(u / 2) * Math.sin(2 * v)]);
+    }
+    rings.push(ring);
+  }
+  return ringsToMesh(rings, null, null, true, true);
+}
+
+/** Sierpinski tetrahedron — 4^level separate closed tetrahedra. */
+function sierpinskiTetra(p) {
+  const level = Math.max(0, Math.min(5, Math.trunc(p.level ?? 3)));
+  const size = +(p.size ?? 2);
+  let cells = [{ c: [0, 0, 0], h: size / 2 }];
+  for (let l = 0; l < level; l++) {
+    const next = [];
+    for (const { c, h } of cells) {
+      for (const s of [[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]]) {
+        next.push({ c: [c[0] + s[0] * h / 2, c[1] + s[1] * h / 2, c[2] + s[2] * h / 2], h: h / 2 });
+      }
+    }
+    cells = next;
+  }
+  const positions = [], faces = [];
+  const local = [[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]];
+  const tris = [[0, 1, 2], [0, 2, 3], [0, 3, 1], [1, 3, 2]];
+  for (const { c, h } of cells) {
+    const base = positions.length / 3;
+    for (const [x, y, z] of local) positions.push(c[0] + x * h, c[1] + y * h, c[2] + z * h);
+    for (const [a, b, d] of tris) faces.push(base + a, base + b, base + d);
+  }
+  return fixWinding(finalize(positions, faces, false));
+}
+
 /* ------------------------------------------------------------------ */
 /* registry — mirrors forge3d.geometry.surfaces.SHAPES                 */
 /* ------------------------------------------------------------------ */
 
-export const SHAPES = {"supershape": {"name": "supershape", "equation": "r(θ) = (|cos(mθ/4)|^n2 + |sin(mθ/4)|^n3)^(-1/n1),  r(θ,φ) = r(θ)·r(φ)", "params": {"m": 6, "n1": 0.3, "n2": 0.6, "n3": 0.6, "scale": 1.0}, "closed": true, "family": "surface", "notes": "One equation for flowers, stars, gears and organic blobs. Start with m=6,n1=0.3."}, "spherical_harmonic": {"name": "spherical_harmonic", "equation": "r(θ,φ) = 1 + Σ aᵢ·sin(mᵢθ + φᵢ)·sin(φ)^(mᵢ/2)", "params": {"seed": 3, "terms": 3, "scale": 1.0}, "closed": true, "family": "surface", "notes": "Seeded lumpy blobs. Change `seed` for a different one."}, "superellipsoid": {"name": "superellipsoid", "equation": "|x/a|^(2/e1) + |y/b|^(2/e1) + |z/c|^(2/e1) = 1  (e1,e2 shape it)", "params": {"e1": 0.5, "e2": 0.5, "a": 1.0, "b": 1.0, "c": 1.0}, "closed": true, "family": "surface", "notes": "e=0.2 → boxy, e=1.0 → ellipsoid, e=2 → lens."}, "torus_knot": {"name": "torus_knot", "equation": "x=(R+r·cos qφ)cos pφ, y=(R+r·cos qφ)sin pφ, z=r·sin qφ", "params": {"p": 2, "q": 3, "R": 2.0, "tube": 0.35}, "closed": true, "family": "swept", "notes": "p,q coprime gives a true knot. (2,3) trefoil, (3,4), (5,2)."}, "lissajous": {"name": "lissajous", "equation": "x=sin(at+δ), y=sin(bt), z=sin(ct+δ/2)", "params": {"a": 3, "b": 4, "c": 5, "delta": 1.5708, "radius": 0.18}, "closed": true, "family": "swept", "notes": "Frequencies decide the knot. Coprime triples are the interesting ones."}, "spring": {"name": "spring", "equation": "x=R·cos t, y=R·sin t, z=pitch·t", "params": {"turns": 5, "radius": 1.0, "pitch": 0.5, "wire": 0.15}, "closed": true, "family": "swept", "notes": "Real helical spring; printable, watertight."}, "seashell": {"name": "seashell", "equation": "ρ(t) = ρ₀·e^(b·t), swept as a tube", "params": {"turns": 3.2, "growth": 0.28, "base_radius": 0.12, "wire": 0.06}, "closed": true, "family": "swept", "notes": "Logarithmic spiral with growing radius — the shape shells actually have."}, "involute_gear": {"name": "involute_gear", "equation": "involute: x=r(cos t + t·sin t), y=r(sin t − t·cos t)", "params": {"teeth": 20, "module": 0.2, "thickness": 0.4, "pressure_angle": 20}, "closed": true, "family": "mechanical", "notes": "Real meshing tooth profile. pitch diameter = module × teeth."}, "twisted_prism": {"name": "twisted_prism", "equation": "regular n-gon extruded with a twist about z", "params": {"sides": 6, "radius": 1.0, "height": 2.0, "twist": 1.0472}, "closed": true, "family": "solid_of_revolution", "notes": "Columns, towers, drill flutes."}, "lathe": {"name": "lathe", "equation": "surface of revolution of a 2D profile [(radius, height), ...]", "params": {"profile": null}, "closed": true, "family": "solid_of_revolution", "notes": "Give it a profile to make vases, bolts, bowls, chess pieces."}, "bumpy_sphere": {"name": "bumpy_sphere", "equation": "r(θ,φ) = R·(1 + A·sin(f_u θ)·sin(f_v φ))", "params": {"radius": 1.0, "amplitude": 0.15, "freq_u": 6, "freq_v": 4}, "closed": true, "family": "surface", "notes": "Simplest useful deformation; good for testing a pipeline."}, "mobius": {"name": "mobius", "equation": "x=(R+v·cos(u/2))cos u, y=(R+v·cos(u/2))sin u, z=v·sin(u/2)", "params": {"radius": 1.0, "width": 0.4, "twists": 1}, "closed": false, "family": "surface", "notes": "One side, one edge. OPEN surface — not a printable solid."}, "helicoid": {"name": "helicoid", "equation": "x=v·cos u, y=v·sin u, z=c·u", "params": {"radius": 1.0, "pitch": 0.4, "turns": 1.0}, "closed": false, "family": "surface", "notes": "Minimal surface, screw form. OPEN."}, "catenoid": {"name": "catenoid", "equation": "x=c·cosh(v/c)·cos u, y=c·cosh(v/c)·sin u, z=v", "params": {"c": 0.6, "height": 1.0}, "closed": false, "family": "surface", "notes": "The only minimal surface of revolution. OPEN at both ends."}, "menger_sponge": {"name": "menger_sponge", "equation": "recursive removal of the centre cross, 20 cubes per level", "params": {"level": 2, "size": 3.0}, "closed": false, "family": "fractal", "notes": "Multi-body: 20^level separate closed boxes, not one manifold."}};
+export const SHAPES = {"supershape": {"name": "supershape", "equation": "r(θ) = (|cos(mθ/4)|^n2 + |sin(mθ/4)|^n3)^(-1/n1),  r(θ,φ) = r(θ)·r(φ)", "params": {"m": 6, "n1": 0.3, "n2": 0.6, "n3": 0.6, "scale": 1.0}, "closed": true, "family": "surface", "notes": "One equation for flowers, stars, gears and organic blobs. Start with m=6,n1=0.3."}, "spherical_harmonic": {"name": "spherical_harmonic", "equation": "r(θ,φ) = 1 + Σ aᵢ·sin(mᵢθ + φᵢ)·sin(φ)^(mᵢ/2)", "params": {"seed": 3, "terms": 3, "scale": 1.0}, "closed": true, "family": "surface", "notes": "Seeded lumpy blobs. Change `seed` for a different one."}, "superellipsoid": {"name": "superellipsoid", "equation": "|x/a|^(2/e1) + |y/b|^(2/e1) + |z/c|^(2/e1) = 1  (e1,e2 shape it)", "params": {"e1": 0.5, "e2": 0.5, "a": 1.0, "b": 1.0, "c": 1.0}, "closed": true, "family": "surface", "notes": "e=0.2 → boxy, e=1.0 → ellipsoid, e=2 → lens."}, "torus_knot": {"name": "torus_knot", "equation": "x=(R+r·cos qφ)cos pφ, y=(R+r·cos qφ)sin pφ, z=r·sin qφ", "params": {"p": 2, "q": 3, "R": 2.0, "tube": 0.35}, "closed": true, "family": "swept", "notes": "p,q coprime gives a true knot. (2,3) trefoil, (3,4), (5,2)."}, "lissajous": {"name": "lissajous", "equation": "x=sin(at+δ), y=sin(bt), z=sin(ct+δ/2)", "params": {"a": 3, "b": 4, "c": 5, "delta": 1.5708, "radius": 0.18}, "closed": true, "family": "swept", "notes": "Frequencies decide the knot. Coprime triples are the interesting ones."}, "spring": {"name": "spring", "equation": "x=R·cos t, y=R·sin t, z=pitch·t", "params": {"turns": 5, "radius": 1.0, "pitch": 0.5, "wire": 0.15}, "closed": true, "family": "swept", "notes": "Real helical spring; printable, watertight."}, "seashell": {"name": "seashell", "equation": "ρ(t) = ρ₀·e^(b·t), swept as a tube", "params": {"turns": 3.2, "growth": 0.28, "base_radius": 0.12, "wire": 0.06}, "closed": true, "family": "swept", "notes": "Logarithmic spiral with growing radius — the shape shells actually have."}, "involute_gear": {"name": "involute_gear", "equation": "involute: x=r(cos t + t·sin t), y=r(sin t − t·cos t)", "params": {"teeth": 20, "module": 0.2, "thickness": 0.4, "pressure_angle": 20}, "closed": true, "family": "mechanical", "notes": "Real meshing tooth profile. pitch diameter = module × teeth."}, "twisted_prism": {"name": "twisted_prism", "equation": "regular n-gon extruded with a twist about z", "params": {"sides": 6, "radius": 1.0, "height": 2.0, "twist": 1.0472}, "closed": true, "family": "solid_of_revolution", "notes": "Columns, towers, drill flutes."}, "lathe": {"name": "lathe", "equation": "surface of revolution of a 2D profile [(radius, height), ...]", "params": {"profile": null}, "closed": true, "family": "solid_of_revolution", "notes": "Give it a profile to make vases, bolts, bowls, chess pieces."}, "bumpy_sphere": {"name": "bumpy_sphere", "equation": "r(θ,φ) = R·(1 + A·sin(f_u θ)·sin(f_v φ))", "params": {"radius": 1.0, "amplitude": 0.15, "freq_u": 6, "freq_v": 4}, "closed": true, "family": "surface", "notes": "Simplest useful deformation; good for testing a pipeline."}, "mobius": {"name": "mobius", "equation": "x=(R+v·cos(u/2))cos u, y=(R+v·cos(u/2))sin u, z=v·sin(u/2)", "params": {"radius": 1.0, "width": 0.4, "twists": 1}, "closed": false, "family": "surface", "notes": "One side, one edge. OPEN surface — not a printable solid."}, "helicoid": {"name": "helicoid", "equation": "x=v·cos u, y=v·sin u, z=c·u", "params": {"radius": 1.0, "pitch": 0.4, "turns": 1.0}, "closed": false, "family": "surface", "notes": "Minimal surface, screw form. OPEN."}, "catenoid": {"name": "catenoid", "equation": "x=c·cosh(v/c)·cos u, y=c·cosh(v/c)·sin u, z=v", "params": {"c": 0.6, "height": 1.0}, "closed": false, "family": "surface", "notes": "The only minimal surface of revolution. OPEN at both ends."}, "menger_sponge": {"name": "menger_sponge", "equation": "recursive removal of the centre cross, 20 cubes per level", "params": {"level": 2, "size": 3.0}, "closed": false, "family": "fractal", "notes": "Multi-body: 20^level separate closed boxes, not one manifold."}, "planet": {"name": "planet", "family": "procedural", "closed": true, "equation": "r(θ,φ) = R·(1 + fbm(d)·2.2·A + craters(d)·2.4·A + canyon(d)·D), sampled on an icosphere in 3D", "params": {"seed": 7, "subdivisions": 4, "radius": 100.0, "terrain_amplitude": 0.035, "roughness": 1.0, "crater_density": 0.55, "canyon": false, "canyon_depth": 0.05, "palette": "mars"}, "notes": "geometry/planets.py: 3D value-noise fBm on the unit sphere, analytic bowl-and-rim craters, an optional great-circle canyon, vertex colours from the same height field. Craters are jittered with a JS PRNG, so a seed gives the same terrain but different crater sites than Python."}, "procedural_chair": {"name": "procedural_chair", "family": "procedural", "closed": true, "equation": "8 boxes — seat, 8° backrest, 4 legs, 2 braces — placed from 8 dimensions in millimetres", "params": {"SEAT_W": 420.0, "SEAT_D": 400.0, "SEAT_H": 45.0, "SEAT_Z": 430.0, "BACK_H": 400.0, "BACK_T": 28.0, "LEG_W": 34.0, "LEG_INSET": 22.0}, "notes": "examples/procedural_chair.py, ported: the procedural backend's flagship model. Multi-body by design — the print profile warns about 8 disconnected bodies, which is the honest answer for a chair made of boxes."}, "klein_bottle": {"name": "klein_bottle", "family": "surface", "closed": false, "equation": "x=(a+cos(u/2)sin v−sin(u/2)sin 2v)cos u,  y=(… )sin u,  z=sin(u/2)sin v+cos(u/2)sin 2v", "params": {"a": 2.0}, "notes": "Figure-8 immersion of the Klein bottle — closed with no edge, but the surface passes through itself, so the seam is non-manifold: validate_model reports non-manifold edges and inconsistent winding. That is the honest answer for a self-intersecting surface, not a bug. Browser-only addition: not in surfaces.py."}, "sierpinski_tetrahedron": {"name": "sierpinski_tetrahedron", "family": "fractal", "closed": false, "equation": "4^level tetrahedra, each at a corner of its parent at half scale", "params": {"level": 3, "size": 2.0}, "notes": "4^level separate closed tetrahedra — multi-body like menger_sponge. Browser-only addition: not in surfaces.py."}};
 
 const BUILDERS = {
   supershape, spherical_harmonic: sphericalHarmonic, superellipsoid, torus_knot: torusKnot,
   lissajous, spring, seashell, involute_gear: involuteGear, twisted_prism: twistedPrism,
   lathe, mobius, helicoid, catenoid, menger_sponge: mengerSponge, bumpy_sphere: bumpySphere,
+  planet, procedural_chair: proceduralChair, klein_bottle: kleinBottle,
+  sierpinski_tetrahedron: sierpinskiTetra,
 };
 
 export function listShapes() {
@@ -612,9 +883,21 @@ export function stats(mesh) {
   let windingConsistent = true;
   for (const c of directed.values()) if (c > 1) { windingConsistent = false; break; }
 
+  // body count: connected components of FACES over shared edges (trimesh.split)
+  const faceParent = new Int32Array(nf).map((_, i) => i);
+  const ffind = (x) => { while (faceParent[x] !== x) { faceParent[x] = faceParent[faceParent[x]]; x = faceParent[x]; } return x; };
+  const firstFace = new Map();
+  for (let f = 0; f < nf; f++) {
+    for (let e = 0; e < 3; e++) {
+      const p = F[f * 3 + e], q = F[f * 3 + ((e + 1) % 3)];
+      const k = p < q ? `${p},${q}` : `${q},${p}`;
+      const g = firstFace.get(k);
+      if (g === undefined) firstFace.set(k, f);
+      else { const ra = ffind(f), rb = ffind(g); if (ra !== rb) faceParent[ra] = rb; }
+    }
+  }
   const bodies = new Set();
-  for (let f = 0; f < nf; f++) bodies.add(find(F[f * 3]));
-  for (let i = 0; i < nv; i++) if (parent[i] === i) bodies.add(i);
+  for (let f = 0; f < nf; f++) bodies.add(ffind(f));
 
   const extents = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
   const closed = edgeCount.size > 0 && boundaryEdges === 0 && nonManifoldEdges === 0;

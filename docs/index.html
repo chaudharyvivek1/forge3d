@@ -91,12 +91,25 @@
   #toolbar button:hover { background: rgba(34, 40, 50, .96); color: #fff; }
   #toolbar button.on { border-color: var(--accent); color: #8fb4ff; }
   #toolbar .sep { width: 1px; background: rgba(255, 255, 255, .12); margin: 4px 2px; }
+  #toolbar .views { display: inline-flex; gap: 3px; padding: 0; }
+  #toolbar .views button { padding: 8px 9px; border-radius: 8px; }
+  .ctl-check { display: flex; align-items: center; gap: 10px; }
+  .ctl-check label { flex: 1; margin: 0; }
+  .ctl-check input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); flex: 0 0 auto; }
 
   #validation {
     position: absolute; top: 14px; right: 14px; width: 330px; max-height: calc(100% - 100px); overflow-y: auto;
     padding: 12px 14px; border-radius: 12px; background: var(--card); border: 1px solid rgba(255, 255, 255, .08);
     backdrop-filter: blur(10px); font-size: 12px;
   }
+  body.gallery-mode #hud, body.gallery-mode #validation { display: none; }
+  body.gallery-mode #toolbar button:not(#btn-gallery):not(#btn-shot) { display: none; }
+  #gallery-hint {
+    position: absolute; top: 16px; left: 50%; transform: translateX(-50%);
+    font-size: 12px; color: var(--muted); background: var(--card); border: 1px solid rgba(255,255,255,.08);
+    padding: 6px 12px; border-radius: 99px; display: none; backdrop-filter: blur(8px);
+  }
+  body.gallery-mode #gallery-hint { display: block; }
   #validation h2 { margin: 0 0 6px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); font-weight: 600; }
   .verdict { font-weight: 600; margin-bottom: 8px; }
   .verdict.pass { color: var(--ok); }
@@ -143,6 +156,7 @@
   <div class="mark">forge<span>3d</span></div>
   <div class="sub">browser playground — geometry built and checked in this tab</div>
   <nav>
+    <a href="https://github.com/chaudharyvivek1/forge3d/blob/main/docs/playground.md">Docs</a>
     <a href="https://github.com/chaudharyvivek1/forge3d">GitHub</a>
     <a href="https://github.com/chaudharyvivek1/forge3d#readme">README</a>
   </nav>
@@ -190,10 +204,19 @@
       <ul id="checks"></ul>
     </div>
 
+    <div id="gallery-hint">every family at once — click a model to open it · scroll to zoom · drag to orbit</div>
+
     <div id="toolbar">
       <button id="btn-rotate" class="on">auto-rotate</button>
       <button id="btn-wire">wireframe</button>
       <button id="btn-grid" class="on">grid</button>
+      <button id="btn-gallery" title="every family at once — click one to open it">gallery</button>
+      <span class="views" role="group" aria-label="camera preset">
+        <button data-view="iso" title="isometric view">iso</button>
+        <button data-view="front" title="front view">front</button>
+        <button data-view="side" title="side view">side</button>
+        <button data-view="top" title="top view">top</button>
+      </span>
       <button id="btn-reset">reset view</button>
       <button id="btn-shot">snapshot PNG</button>
       <button id="btn-stl">download STL</button>
@@ -207,8 +230,8 @@
     <h2>What you are looking at</h2>
     <p>
       This page runs the geometry side of <a href="https://github.com/chaudharyvivek1/forge3d">forge3d</a>
-      entirely in your browser. Pick one of the 15 equation-defined shape families, move its parameters, and
-      the mesh is rebuilt, measured and validated on every frame — no server, no install, no Python process.
+      entirely in your browser. Pick one of the 19 model families, move its parameters, and the mesh is
+      rebuilt, measured and validated on every frame — no server, no install, no Python process.
     </p>
 
     <div class="pipeline">
@@ -217,6 +240,28 @@
       <span>make_viewer → export viewer HTML</span>
       <span>export → binary STL</span>
     </div>
+
+    <h3>What is in the list</h3>
+    <ul>
+      <li><b>15 equation-defined families</b> from <code>geometry/surfaces.py</code> — supershape, spherical
+        harmonic, superellipsoid, torus knot, Lissajous knot, spring, seashell, involute gear, twisted prism,
+        lathe, bumpy sphere, Möbius strip, helicoid, catenoid, Menger sponge.</li>
+      <li><b>planet</b> — <code>geometry/planets.py</code>: 3D value-noise fBm on an icosphere, analytic
+        bowl-and-rim craters, an optional great-circle canyon, and vertex colours from the same height field.
+        Three palettes: mars, moon, ice.</li>
+      <li><b>procedural_chair</b> — <code>examples/procedural_chair.py</code>: eight boxes from eight
+        millimetre dimensions, including the 8° backrest. Multi-body by design.</li>
+      <li><b>klein_bottle</b> and <b>sierpinski_tetrahedron</b> — two browser-only additions, labelled as
+        such: a figure-8 immersion (closed, self-intersecting, so it honestly fails the manifold checks) and a
+        recursive fractal of 4<sup>level</sup> tetrahedra.</li>
+    </ul>
+
+    <h3>More than one view</h3>
+    <p>
+      <b>gallery</b> puts every family on one screen at once — click a model to open it. <b>iso / front /
+      side / top</b> are camera presets for the single view. Both link directly: add
+      <code>#view=gallery</code> or <code>#shape=planet&amp;profile=print</code> to the URL.
+    </p>
 
     <h3>How faithful is it?</h3>
     <p>
@@ -231,9 +276,15 @@
       UVs and LODs are reported honestly as absent, because a procedural mesh has neither.
     </p>
     <p>
-      One caveat: <code>spherical_harmonic</code> draws its terms from <code>numpy.random.default_rng(seed)</code>.
-      Seeds 1–12 are precomputed from numpy and embedded, so those blobs match Python exactly; any other seed
-      falls back to a small in-browser PRNG and gives a different (but same-character) blob.
+      Two places where the browser is not bit-identical to Python, both disclosed rather than hidden:
+      <code>spherical_harmonic</code> draws its terms from <code>numpy.random.default_rng(seed)</code> — seeds 1–12
+      are precomputed from numpy and embedded, so those blobs match Python exactly, while other seeds fall back to
+      a small in-browser PRNG; and the planet's crater jitter uses that same PRNG, so a seed gives the same
+      terrain but different crater sites than the Python generator.
+    </p>
+    <p>
+      Full write-up, parameter tables and the API of <code>geometry.js</code>:
+      <a href="https://github.com/chaudharyvivek1/forge3d/blob/main/docs/playground.md">docs/playground.md</a>.
     </p>
 
     <h3>The whole flow, rendered by forge3d itself</h3>
@@ -251,7 +302,8 @@
     <p>
       Source of this page: <a href="https://github.com/chaudharyvivek1/forge3d/tree/main/docs">docs/</a>
       (<code>index.html</code>, <code>playground.js</code>, <code>geometry.js</code>; three.js r169 is vendored under
-      <code>vendor/</code> so the page needs no CDN).
+      <code>vendor/</code> so the page needs no CDN) — and the write-up in
+      <a href="https://github.com/chaudharyvivek1/forge3d/blob/main/docs/playground.md">docs/playground.md</a>.
     </p>
   </div>
 </section>
