@@ -4,6 +4,14 @@ All notable changes to this project. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning is
 [SemVer](https://semver.org/).
 
+## [0.7.1] — 2026-12-26
+
+### Changed
+
+- the release workflow falls back to a `PYPI_API_TOKEN` secret when PyPI trusted
+  publishing is not configured, so a tag push still publishes
+- CI keeps the release build green until the trusted publisher exists
+
 ## [0.7.0] — 2026-11-18
 
 The audit release. A full read of the repository produced seven reports

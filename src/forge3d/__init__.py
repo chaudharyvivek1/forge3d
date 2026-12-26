@@ -16,5 +16,5 @@ The package is deliberately split so that each layer is usable on its own:
 
 from .spec import ModelSpec
 
-__version__ = "0.7.0"
+__version__ = "0.7.1"
 __all__ = ["ModelSpec", "__version__"]
